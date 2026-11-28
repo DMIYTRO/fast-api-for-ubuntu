@@ -287,6 +287,55 @@ class PrintBuildWorkflowTests(forced.ForcedPrintWorkflowTests):
         self.assertEqual(sorted(self.sent), ["26252239", "26252244"])
         self.assertEqual(self.workflow._action_locks, {})
 
+    # Прогон 50 заказов (28.11): при 25 сборках первый файл попадал в Print через 23 с —
+    # перенос готовых заказов ждал по порядку запроса чужих сборок.
+    def test_bulk_print_moves_ready_orders_before_builds_finish(self):
+        import threading
+        from unittest import mock
+
+        from services.file_lifecycle import FileLifecycle
+
+        second = LOW.replace("26252239", "26252244")
+        make_rgb_pdf(self.root / LOW, dpi=200)
+        make_rgb_pdf(self.root / second, dpi=200)
+        make_pdf(self.root / GOOD_A, dpi=None)
+        run_id = self.make_run()
+        self.assertEqual(self.orders(run_id)["26252240"]["status"], "passed")
+
+        ready_moved = threading.Event()
+        original_accept = FileLifecycle.accept_for_print
+
+        def accept(lifecycle, order, *args, **kwargs):
+            result = original_accept(lifecycle, order, *args, **kwargs)
+            if str(order.get("order_id")) == "26252240":
+                ready_moved.set()
+            return result
+
+        original_build = self.workflow._forced_print_build
+        waited: list[bool] = []
+
+        def build(*args, **kwargs):
+            # По порядку запроса готовый заказ (последний) ждал бы эту сборку: не дождёмся.
+            waited.append(ready_moved.wait(timeout=10))
+            return original_build(*args, **kwargs)
+
+        self.workflow._forced_print_build = build
+        with mock.patch.object(FileLifecycle, "accept_for_print", accept):
+            response = self.client.post(
+                "/api/orders/prepare-print",
+                json={"run_id": run_id, "order_ids": ["26252239", "26252244", "26252240"],
+                      "confirm_failed_processing": False},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        items = response.json()["items"]
+        self.assertEqual(waited, [True, True])
+        # Ответ — в порядке запроса, хотя обход шёл иначе.
+        self.assertEqual([item["order_id"] for item in items], ["26252239", "26252244", "26252240"])
+        self.assertEqual({item["status"] for item in items}, {"prepared"}, items)
+        self.assertEqual(sorted(map(str, self.sent)), ["26252239", "26252240", "26252244"])
+        self.assertEqual(self.workflow._action_locks, {})
+
     def test_single_order_builds_without_a_pool(self):
         make_rgb_pdf(self.root / LOW, dpi=200)
         run_id = self.make_run()

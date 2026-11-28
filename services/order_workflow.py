@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
@@ -493,6 +493,42 @@ class OrderWorkflowService:
             len(builds), min(self.print_build_workers, len(claimed)),
         )
         return builds, executor
+
+    def _print_loop_order(
+        self,
+        resolved_orders: list[tuple[str, dict[str, Any], dict[str, Any]]],
+        parallel_builds: Mapping[tuple[str, str], tuple[int, str, Future]],
+        command: OrderActionCommand,
+    ):
+        """Порядок обхода заказов «В печать»: ``(позиция в запросе, заказ)``.
+
+        Сначала заказы, чья печать — только перенос PDF (доли секунды), затем собираемые
+        параллельно — по мере готовности их сборки, последними — собираемые в самом цикле
+        (одна сборка, из слоёв TIFF). По порядку запроса перенос готовых заказов ждал
+        чужих сборок: при 25 сборках из 50 заказов первый файл в Print — через 23 с
+        (2026-11-28). Каждый заказ по-прежнему переносится только после своей отправки
+        в Sborka (пакетом — до цикла, остальные — в цикле).
+        """
+        quick: list[tuple[int, tuple[str, dict[str, Any], dict[str, Any]]]] = []
+        slow: list[tuple[int, tuple[str, dict[str, Any], dict[str, Any]]]] = []
+        built: dict[Future, tuple[int, tuple[str, dict[str, Any], dict[str, Any]]]] = {}
+        for position, entry in enumerate(resolved_orders):
+            order_ref, run, order = entry
+            key = (str(run.get("id") or ""), str(order.get("aggregate_id") or order_ref))
+            build = parallel_builds.get(key)
+            if build is not None:
+                built[build[2]] = (position, entry)
+            elif (
+                self._print_build_key(run, order, command) is not None
+                or _needs_layered_print_build(order)
+            ):
+                slow.append((position, entry))
+            else:
+                quick.append((position, entry))
+        yield from quick
+        for future in as_completed(built):
+            yield built[future]
+        yield from slow
 
     @contextmanager
     def _parallel_print_builds(
@@ -1070,14 +1106,17 @@ class OrderWorkflowService:
         (главного нет в проверке), превью и комментарий — этого заказа."""
         kit_local = kit_local or {}
         kit_send_as = kit_send_as or {}
-        results: list[dict[str, Any]] = []
+        # (позиция заказа в запросе, итог): заказы печати обходятся не по порядку запроса
+        # (``_print_loop_order``), а ответ остаётся в порядке запроса.
+        results: list[tuple[int, dict[str, Any]]] = []
         current_identity = {"order_id": "", "aggregate_id": "", "include_aggregate_id": False}
+        current_position = {"index": 0}
 
         def add_result(item: dict[str, Any]) -> None:
             item.setdefault("order_id", current_identity["order_id"])
             if current_identity["include_aggregate_id"]:
                 item.setdefault("aggregate_id", current_identity["aggregate_id"])
-            results.append(item)
+            results.append((current_position["index"], item))
 
         batch_prepress_result = None
         # Заказы, отправленные в Sborka одним пакетным запросом; остальные — по одному.
@@ -1151,7 +1190,13 @@ class OrderWorkflowService:
             ) as parallel_builds,
             self.session_factory() as session,
         ):
-            for order_ref, run, order in resolved_orders:
+            loop_orders = (
+                self._print_loop_order(resolved_orders, parallel_builds, command)
+                if action == "print"
+                else enumerate(resolved_orders)
+            )
+            for position, (order_ref, run, order) in loop_orders:
+                current_position["index"] = position
                 order_id = str(order.get("order_id") or order.get("id") or order_ref)
                 aggregate_id = str(order.get("aggregate_id") or order_ref)
                 customer_id = order.get("customer_id")
@@ -1793,7 +1838,7 @@ class OrderWorkflowService:
                     if prebuilt_build is not None:
                         prebuilt_build[2].exception()  # заказ занят, пока идёт его сборка
                     self._release_action(stored.id)
-        return {"items": results}
+        return {"items": [item for _position, item in sorted(results, key=lambda pair: pair[0])]}
 
     def _record_forced_print(
         self,
