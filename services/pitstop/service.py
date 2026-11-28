@@ -35,6 +35,7 @@ from .transport import PitStopTransport, PitStopTransportError
 logger = logging.getLogger(__name__)
 
 _MAX_ERROR_LENGTH = 1000
+PITSTOP_LAUNCHERS = ("cmd", "powershell")
 _MAX_TRANSIENT_RETRIES = 3
 
 
@@ -61,6 +62,11 @@ class PitStopServiceSettings:
     degrade_threshold: int = DEGRADE_THRESHOLD_DEFAULT
     degrade_window_seconds: float = DEGRADE_WINDOW_SECONDS_DEFAULT
     degrade_cooldown_seconds: float = DEGRADE_COOLDOWN_SECONDS_DEFAULT
+    # How the remote command starts PitStopServerCLI (IMAGE_MAGIC_PITSTOP_LAUNCHER):
+    # "cmd" runs it straight from the default cmd.exe shell of Windows OpenSSH;
+    # "powershell" wraps it in powershell.exe as before. PowerShell alone took
+    # ~0.7 s of every ~3.2 s check (measured on the PitStop host 2026-11-29).
+    launcher: str = "cmd"
 
     def __post_init__(self) -> None:
         if not self.cli_path.is_absolute():
@@ -80,6 +86,10 @@ class PitStopServiceSettings:
             )
         if self.retry_pause_seconds < 0:
             raise ValueError("пауза перед повтором PitStop не может быть отрицательной")
+        if self.launcher not in PITSTOP_LAUNCHERS:
+            raise ValueError(
+                "способ запуска PitStop должен быть одним из: " + ", ".join(PITSTOP_LAUNCHERS)
+            )
 
     def gate_config(self) -> GateConfig:
         return GateConfig(
@@ -231,7 +241,8 @@ class PitStopService:
             windows_input = self._map(input_pdf)
             windows_json = self._map(report_json)
             windows_xml = self._map(report_xml)
-            remote_command = _powershell_command(
+            remote_command = _remote_command(
+                self._settings.launcher,
                 self._settings.cli_path,
                 input_pdf=windows_input,
                 profile=profile.windows_path,
@@ -342,6 +353,49 @@ def _sha256(path: Path) -> str:
         for chunk in iter(lambda: source.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _remote_command(
+    launcher: str,
+    cli_path: PureWindowsPath,
+    *,
+    input_pdf: PureWindowsPath,
+    profile: PureWindowsPath,
+    report_json: PureWindowsPath,
+    report_xml: PureWindowsPath,
+) -> str:
+    paths = dict(input_pdf=input_pdf, profile=profile, report_json=report_json, report_xml=report_xml)
+    arguments = [str(cli_path), *(str(path) for path in paths.values())]
+    # cmd.exe expands %NAME% even inside quotes and has no way to escape it there;
+    # such a path keeps the previous PowerShell launch.
+    if launcher == "cmd" and not any(char in argument for argument in arguments for char in '%"'):
+        return _cmd_command(cli_path, **paths)
+    return _powershell_command(cli_path, **paths)
+
+
+def _cmd_command(
+    cli_path: PureWindowsPath,
+    *,
+    input_pdf: PureWindowsPath,
+    profile: PureWindowsPath,
+    report_json: PureWindowsPath,
+    report_xml: PureWindowsPath,
+) -> str:
+    """Command for the default cmd.exe shell of Windows OpenSSH.
+
+    Inside double quotes cmd.exe takes spaces, ``& ( ) ^ ; , = '`` and
+    non-ASCII names literally (checked on the PitStop host 2026-11-29).
+    ``|| exit 1`` keeps the exit statuses PowerShell gave: any CLI failure is 1
+    (the transient status, see failures.py), so 255 still means an ssh error.
+    """
+    arguments = [
+        str(cli_path),
+        "-input", str(input_pdf),
+        "-mutator", str(profile),
+        "-reportJSON", str(report_json),
+        "-reportXML", str(report_xml),
+    ]
+    return " ".join(f'"{argument}"' for argument in arguments) + " || exit 1"
 
 
 def _powershell_command(

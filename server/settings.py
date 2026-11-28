@@ -247,6 +247,17 @@ def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
     return min(max(value, minimum), maximum)
 
 
+def _pitstop_launcher() -> str:
+    """IMAGE_MAGIC_PITSTOP_LAUNCHER: cmd (по умолчанию) или powershell; иное — powershell."""
+    value = os.environ.get("IMAGE_MAGIC_PITSTOP_LAUNCHER", "cmd").strip().lower() or "cmd"
+    if value not in ("cmd", "powershell"):
+        logging.getLogger("image_magic").warning(
+            "IMAGE_MAGIC_PITSTOP_LAUNCHER=%r не поддерживается: используется powershell", value
+        )
+        return "powershell"
+    return value
+
+
 def _callas_poll_intervals() -> tuple[float, float]:
     """Начальный и максимальный интервал опроса callas; максимум не меньше начального."""
     interval = max(0.1, float(os.environ.get("IMAGE_MAGIC_CALLAS_POLL_INTERVAL_SECONDS", "0.2")))
@@ -291,6 +302,8 @@ class Settings:
     # пауза растёт с каждым повтором (3 с, 6 с, ...).
     pitstop_transient_retries: int = 2
     pitstop_retry_pause_seconds: float = 3.0
+    # Запуск PitStopServerCLI: cmd (напрямую) или powershell (как до 29.11.2026).
+    pitstop_launcher: str = "cmd"
     pitstop_mac_shared_root: Path = Path("/mnt/shared")
     pitstop_windows_shared_root: str = "//192.168.88.100/shared"
     pitstop_profiles: tuple[tuple[str, str, str], ...] = ()
@@ -562,6 +575,7 @@ class Settings:
             pitstop_transient_retries=int(
                 _env_float("IMAGE_MAGIC_PITSTOP_TRANSIENT_RETRIES", 2, minimum=0, maximum=3)
             ),
+            pitstop_launcher=_pitstop_launcher(),
             pitstop_retry_pause_seconds=_env_float(
                 "IMAGE_MAGIC_PITSTOP_RETRY_PAUSE_SECONDS", 3.0, minimum=0.0, maximum=60.0
             ),

@@ -1001,6 +1001,7 @@ def _pitstop_adapter_factory(settings: Settings, callas_fix_service=None):
                 max_concurrent=settings.pitstop_max_concurrent,
                 transient_retries=settings.pitstop_transient_retries,
                 retry_pause_seconds=settings.pitstop_retry_pause_seconds,
+                launcher=settings.pitstop_launcher,
             ),
             profiles=catalog,
             transport=transport,

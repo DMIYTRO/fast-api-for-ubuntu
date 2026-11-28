@@ -92,7 +92,8 @@ class FakeTransport:
         self.max_in_flight = 0
 
     def execute(self, remote_command, *, timeout_seconds):
-        pdf = re.search(r"'-input' '([^']*)'", remote_command).group(1)
+        pdf = re.search(r"""(?:'-input' '([^']*)'|"-input" "([^"]*)")""", remote_command)
+        pdf = pdf.group(1) or pdf.group(2)
         job_id = re.search(r"([0-9a-f]{32})", remote_command).group(1)
         with self._lock:
             name = PureWindowsPath(pdf).name
