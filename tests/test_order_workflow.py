@@ -604,6 +604,60 @@ class OrderWorkflowTests(unittest.TestCase):
         self.assertEqual(calls, [(["1001", "1002"], None)])
         self.assertEqual([item["status"] for item in result["items"]], ["prepared", "prepared"])
 
+    def test_layered_tiff_with_production_pdf_stays_in_batch_print(self):
+        # Один TIFF со слоями раньше отключал пакетную отправку для всего запроса
+        # (200 заказов — 200 запросов в Sborka по одному). С готовым итоговым PDF
+        # такой заказ печатается как обычный и идёт в общий пакет.
+        BlockingLifecycle.release.set()
+        pdf = Path(self.temporary_directory.name) / "layered.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n")
+        layered = dict(
+            self.order,
+            order_id="1002",
+            files=[{"path": "/input/poster-face.tif", "has_unflattened_layers": True}],
+            pdf_path=str(pdf),
+            pdf_kind="production",
+        )
+        orders = {"1001": dict(self.order, order_id="1001"), "1002": layered}
+        with self.database.session_factory() as session, session.begin():
+            session.add(
+                OrderResult(id=2, run_id="run-1", order_id="1002", status="passed", passed=True)
+            )
+        calls = []
+        service = OrderWorkflowService(
+            self.coordinator,
+            self.database.session_factory,
+            lambda order_id, _run_id: (self.run, orders[order_id]),
+            lifecycle_factory=BlockingLifecycle,
+            prepress_sender=lambda order_ids, comment: (
+                calls.append((order_ids, comment))
+                or {"http_status": 200, "response": {"ok": True}}
+            ),
+        )
+
+        result = service.prepare(
+            OrderActionCommand(("1001", "1002"), run_id="run-1"), "print"
+        )
+
+        self.assertEqual(calls, [(["1001", "1002"], None)])
+        self.assertEqual([item["status"] for item in result["items"]], ["prepared", "prepared"])
+
+    def test_layered_tiff_without_production_pdf_is_left_out_of_batch(self):
+        # Без готового PDF печать соберёт PDF из слоёв и может не собрать: такой заказ
+        # уходит в Sborka отдельно, после сборки, а остальные — пакетом.
+        command = OrderActionCommand(("1001", "1002"), run_id="run-1")
+        layered = dict(
+            self.order,
+            files=[{"path": "/input/poster-face.tif", "has_unflattened_layers": True}],
+            pdf_path="/input/missing.pdf",
+        )
+        self.assertFalse(
+            OrderWorkflowService._batch_print_eligible(layered, command, run_id="run-1")
+        )
+        self.assertTrue(
+            OrderWorkflowService._batch_print_eligible(dict(self.order), command, run_id="run-1")
+        )
+
     def test_batch_print_does_not_send_orders_rejected_locally(self):
         BlockingLifecycle.release.set()
         self.order["order_id"] = "1001"

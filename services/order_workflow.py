@@ -119,7 +119,7 @@ class OrderWorkflowService:
         # Сколько итоговых PDF одного запроса «В печать» собирается одновременно. Каждая
         # сборка ~10 с (callas, PitStop, превью); по одному 88 заказов комплекта шли 15 мин
         # (запуск 5beedd75, 27.11). PitStop сам ограничен своим общим шлюзом.
-        print_build_workers: int = 4,
+        print_build_workers: int = 8,
     ) -> None:
         self.forced_print_builder = forced_print_builder
         self.print_build_workers = max(1, int(print_build_workers))
@@ -1125,18 +1125,11 @@ class OrderWorkflowService:
             (action == "print" and self.prepress_sender is not None)
             or (action == "reject" and self.rework_sender is not None)
         )
-        has_reviewed_layered_files = any(
-            file.get("has_unflattened_layers")
-            and str(file.get("path") or "").lower().endswith((".tif", ".tiff"))
-            for _, _, order in resolved_orders
-            for file in order.get("files") or []
-        )
         if (
             action == "print"
             and self.prepress_sender is not None
             and len(external_order_ids) > 1
             and not duplicate_external_ids
-            and not has_reviewed_layered_files
         ):
             # Send only orders that will really pass the local validation:
             # the external status change cannot be rolled back if a later
@@ -1902,6 +1895,11 @@ class OrderWorkflowService:
             # Итоговый PDF собирается при печати (или печать заблокирована): в Sborka —
             # отдельно, только после успешной сборки.
             return False
+        if _needs_layered_print_build(order):
+            # PDF соберётся при печати из слоёв TIFF и может не собраться: в Sborka —
+            # отдельно, после сборки. Остальные заказы запроса пакет не теряют
+            # (раньше один такой TIFF отключал пакет для всех: 200 запросов по одному).
+            return False
         blockers = print_blockers(order, fix_state) if status == "error" else []
         if not (
             (status in {"passed", "warning"} and pitstop_ready(order))
@@ -1941,6 +1939,18 @@ def _has_production_pdf(order: dict[str, Any]) -> bool:
         pdf_path
         and order.get("pdf_kind") != "diagnostic"
         and Path(str(pdf_path)).is_file()
+    )
+
+
+def _needs_layered_print_build(order: dict[str, Any]) -> bool:
+    """«В печать» соберёт PDF из слоёв TIFF: у заказа TIFF со слоями и нет готового
+    итогового PDF (с ним сборка из слоёв не нужна, см. ``build_reviewed_layered_print_pdf``)."""
+    if _has_production_pdf(order):
+        return False
+    return any(
+        file.get("has_unflattened_layers")
+        and str(file.get("path") or "").lower().endswith((".tif", ".tiff"))
+        for file in order.get("files") or []
     )
 
 
