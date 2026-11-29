@@ -13,7 +13,6 @@ from typing import Any, Callable, Mapping, Sequence
 
 from config.check_policies import POLICY_FULL
 from config.profiles import get_profile
-from core.fold_geometry import MAX_FOLD_COUNT, SUPPORTED_FOLD_TYPES
 from processing.batch_processor import BatchProcessor
 from processing.models import FileCheck, OrderCheck, has_page_rule_violation
 from services.pitstop import (
@@ -45,10 +44,7 @@ from services.customer_preview import (
     valid_filename,
 )
 from services.postpress import normalize_customer_comment, normalize_postpress
-
-#: Fields of an operator fold layout (``order["fold_override"]``) that replace
-#: the automatic ones in ``BatchProcessorAdapter._fold_overlay``.
-FOLD_OVERRIDE_KEYS = ("type", "count", "axis", "lines_mm", "back_mirrored")
+from services.fold_layout import FOLD_OVERRIDE_KEYS, fold_overlay  # noqa: F401 — re-export
 from services.sborka_cancel import cancelled_orders, move_cancelled_order
 
 
@@ -491,46 +487,7 @@ class BatchProcessorAdapter:
         override with a ``type`` also settles a fold that needed confirmation.
         The axis is left automatic (``None``) unless the override sets it.
         """
-        fold = (order.postpress or {}).get("fold")
-        if not isinstance(fold, dict):
-            return None
-        values: dict[str, Any] = {
-            "type": fold.get("type"),
-            "count": fold.get("count"),
-            "axis": None,
-            "lines_mm": None,
-            "back_mirrored": True,
-        }
-        needs_confirmation = bool(fold.get("needs_confirmation"))
-        if override:
-            for key in FOLD_OVERRIDE_KEYS:
-                if key in override:
-                    values[key] = override[key]
-            if override.get("type"):
-                needs_confirmation = False
-        fold_type = values["type"]
-        count = values["count"]
-        if fold_type == "half-fold":
-            count = 1
-        elif fold_type == "gate-fold":
-            count = 2
-        drawable = (
-            not needs_confirmation
-            and fold_type in SUPPORTED_FOLD_TYPES
-            and isinstance(count, int)
-            and not isinstance(count, bool)
-            and 1 <= count <= MAX_FOLD_COUNT
-        )
-        lines = values["lines_mm"]
-        return {
-            "type": fold_type if isinstance(fold_type, str) else "unknown",
-            "count": count if isinstance(count, int) else 0,
-            "confirmed": drawable,
-            "draw": drawable,
-            "axis": values["axis"] if values["axis"] in {"width", "height"} else None,
-            "lines_mm": [float(item) for item in lines] if lines else None,
-            "back_mirrored": bool(values["back_mirrored"]),
-        }
+        return fold_overlay(order.postpress, override)
 
     @staticmethod
     def _order_trim_mm(order: OrderCheck) -> list[float] | None:
@@ -807,7 +764,7 @@ class BatchProcessorAdapter:
             if source_previews_created or not self.options.generate_previews:
                 return
             source_previews_created = True
-            fold_overlays = self._fold_overlays_for_files(order)
+            fold_overlays = self._fold_overlays_for_files(order, order.fold_override)
             if fold_overlays:
                 preview_results = self.processor.generate_previews_for_files(
                     order.files,
@@ -914,7 +871,7 @@ class BatchProcessorAdapter:
                             pdf_path: self._production_page_names(order)
                         }
                     }
-                    if overlay := self._fold_overlay_for_pdf(order):
+                    if overlay := self._fold_overlay_for_pdf(order, order.fold_override):
                         preview_options["fold_overlays_by_pdf"] = {pdf_path: overlay}
                     preview_results = self.processor.generate_previews_for_all(
                         [pdf_path], production_dir, **preview_options

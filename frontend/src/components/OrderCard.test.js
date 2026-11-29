@@ -660,6 +660,8 @@ describe("OrderCard fold badge", () => {
     const crease = mount({ order_id: "2", status: "passed", files: [], postpress: { fold: { type: "crease", count: 3, operation: "Биговка" } } });
     expect(crease.querySelector(".fold-indicator b").textContent).toBe("Биговка: биговка · 3");
     expect(crease.querySelector(".fold-indicator").classList.contains("unsupported")).toBe(false);
+    const layoutCrease = mount({ order_id: "3", status: "passed", files: [], fold_layout: layout({ type: "crease", count: 3, operation: "Биг", label: "Биговка · 3" }) });
+    expect(layoutCrease.querySelector(".fold-indicator b").textContent).toBe("Биговка · 3 · вертикально · авто");
   });
 
   it("flags an unrecognised fold that needs the operator", () => {

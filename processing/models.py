@@ -167,6 +167,9 @@ class OrderCheck:
     # (processing/side_rotation.py) — {"side", "degrees", "from", "to", "reason", "file",
     # "page"}. Заказ собирается, но остаётся красным (``completed_order_status``).
     side_alignment: dict[str, object] | None = None
+    # Раскладка сгиба, заданная оператором (services/fold_layout.py): {type, count, axis,
+    # lines_mm, back_mirrored, by, at, version}; None — автоматическая.
+    fold_override: dict[str, object] | None = None
 
     @property
     def aggregate_id(self) -> str:

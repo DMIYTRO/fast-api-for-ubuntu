@@ -954,6 +954,66 @@ class RunCoordinator:
             self._changed.notify_all()
             return deepcopy(run["orders"][stored_key])
 
+    def apply_fold_override(
+        self,
+        run_id: str,
+        order_id: str,
+        *,
+        override: dict[str, Any] | None,
+        version: int,
+        details: dict[str, Any] | None = None,
+        event_order: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Сохранить раскладку сгиба оператора (``None`` — вернуть авто).
+
+        ``order["fold_override"]`` и ``order["fold_layout_version"]`` — обычные order
+        extras конверта. В живом прогоне правка ставится и на ``OrderCheck``, чтобы
+        пересборка DTO её не потеряла. Событие ``order.fold_layout`` несёт полный DTO
+        (``event_order`` — публичный вид заказа с ``fold_layout``) и ``fold``
+        (``before``/``after`` для журнала). Возвращает сохранённый заказ.
+        """
+        with self._lock:
+            run = self._load_run_locked(run_id)
+            stored_key = _stored_order_key(run, order_id)
+            order = run["orders"].get(stored_key) if stored_key else None
+            if order is None:
+                raise RunNotFoundError(f"{run_id}/{order_id}")
+            updated = deepcopy(order)
+            if override:
+                updated["fold_override"] = deepcopy(override)
+            else:
+                updated.pop("fold_override", None)
+            updated["fold_layout_version"] = int(version)
+            context = self._live_context(run)
+            live = context.orders.get(stored_key) if context is not None else None
+            previous_live = getattr(live, "fold_override", None) if live is not None else None
+            if live is not None:
+                live.fold_override = deepcopy(override) if override else None
+            try:
+                self._commit_order_locked(
+                    run,
+                    stored_key,
+                    updated,
+                    "order.fold_layout",
+                    lambda dto: {
+                        "run_id": run_id,
+                        "aggregate_id": dto.get("aggregate_id") or stored_key,
+                        "order_id": dto.get("order_id") or order_id,
+                        "customer_id": dto.get("customer_id"),
+                        "status": dto.get("status"),
+                        "fold": deepcopy(details) if details else None,
+                        "order": event_order(deepcopy(dto)) if event_order else dto,
+                    },
+                    update_counts=False,
+                    envelope=ENVELOPE_PATCH,
+                )
+            except Exception:
+                if live is not None:
+                    live.fold_override = previous_live
+                raise
+            self._changed.notify_all()
+            return deepcopy(run["orders"][stored_key])
+
     def restore_order_snapshot(
         self, run_id: str, order_id: str, snapshot: dict[str, Any]
     ) -> dict[str, Any]:

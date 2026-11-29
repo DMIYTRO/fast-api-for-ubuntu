@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 import asyncio
 import inspect
+from copy import deepcopy
 import json
 import logging
 import os
@@ -34,6 +35,7 @@ from core.tool_runner import run_command
 from server.auth import AuthService, create_auth_router, require_session
 from server.callas_fix_routes import create_callas_fix_router
 from server.customer_preview_routes import create_customer_preview_router
+from server.fold_routes import create_fold_router
 from server.lowres_preview_routes import create_lowres_preview_router
 from server.order_fetch_routes import create_order_fetch_router
 from server.database import Database, configure_database, get_db, upgrade_database
@@ -82,6 +84,7 @@ from services.callas_source_fix import fixable_source_path, source_comparison as
 from services.print_readiness import needs_print_build, print_blockers, print_mode
 from services.return_suggestions import attach_return_suggestions
 from services.ftp_preview_uploader import build_ftp_preview_uploader
+from services.fold_layout import FoldLayoutService, build_fold_layout
 from services.customer_preview import CustomerPreviewFetcher, public_customer_preview
 from services.return_preview import (
     custom_return_preview_path, publish_custom_return_preview, selected_custom_return_preview,
@@ -229,105 +232,127 @@ def _ensure_return_suggestions(order: dict[str, Any]) -> dict[str, Any]:
 def _orders_from_run(run: dict[str, Any]) -> list[dict[str, Any]]:
     orders = run.get("orders") or {}
     values = list(orders.values()) if isinstance(orders, dict) else list(orders)
+    for order in values:
+        _decorate_order(run, order)
+    return values
+
+
+def _public_order(run: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
+    """Публичный DTO одного заказа (как в ``GET /api/checks/{id}/orders``), копия."""
+    return _decorate_order(run, deepcopy(order))
+
+
+def _decorate_order(run: dict[str, Any], order: dict[str, Any]) -> dict[str, Any]:
+    """Добавить в DTO заказа адреса, блокировки печати и вычисляемые поля (на месте)."""
     run_id = str(run.get("id") or "")
     input_path = Path((run.get("options") or {}).get("input_path", ""))
-    for order in values:
-        order_id = str(order.get("order_id") or order.get("id") or "")
-        order_ref = _custom_preview_storage_id(run, order)
-        _ensure_return_suggestions(order)
-        order["html_url"] = f"/runs/{run_id}/report"
-        order["json_url"] = f"/api/checks/{run_id}/export.json"
-        if order.get("actions"):
-            order["action_result"] = stored_action_result(order_id, order["actions"][-1])
-        fix_base = f"/api/checks/{run_id}/orders/{order_ref}/callas/fix"
-        if order.get("pdf_path"):
-            order["pdf_url"] = f"/api/orders/{order_ref}/pdf?run_id={run_id}"
-            # Только исправление этой проверки: новая сборка заказа под тем же именем
-            # не наследует результат прошлой (иначе печать ждёт решения, которое уже не принять).
-            fix_state = read_callas_fix_state_for_run(order["pdf_path"], run_id)
-            if fix_state:
-                order["callas_fix"] = {"comparison": callas_fix_payload(fix_state, fix_base)}
-            order["print_blockers"] = print_blockers(order, fix_state)
-            order["print_mode"] = print_mode(order["print_blockers"])
-            # Жёлтый заказ с диагностическим PDF: при печати собирается итоговый PDF.
-            order["print_build"] = needs_print_build(order)
-        elif input_path:
-            order["print_blockers"] = print_blockers(order)
-            order["print_mode"] = print_mode(order["print_blockers"])
-            # Итогового PDF нет (например, ошибка размера): исправлять можно исходные файлы (PDF и растры).
-            input_root = input_path.resolve()
-            for index, entry in enumerate(order.get("files") or []):
-                source = _source_pdf_path(input_root, entry)
-                if source is None:
-                    continue
-                file_id = _order_file_id(run_id, order, index, entry)
-                entry["callas_fixable"] = True
-                entry["callas_fix_file_id"] = file_id
-                fix_state = read_callas_fix_state(source)
-                entry["callas_fix"] = {
-                    "comparison": source_fix_comparison(
-                        fix_state,
-                        f"{fix_base}/source/{quote(file_id, safe='')}",
-                        run,
-                        order,
-                        entry,
-                    )
-                }
-        customer_preview = order.get("customer_preview")
-        if isinstance(customer_preview, dict) and not customer_preview.get("url"):
-            # Сохранено без адреса (например, CLI): адрес ручки схемы заказчика.
-            order["customer_preview"] = public_customer_preview(
-                customer_preview, run_id, str(order.get("aggregate_id") or order_ref)
-            )
-        preview_storage_id = order_ref
-        if input_path and custom_return_preview_path(preview_storage_id, input_path=input_path):
-            order["custom_preview_url"] = (
-                f"/api/checks/{run_id}/orders/{order_ref}/return-preview"
-            )
-        # pitstop_baseline — проверка исходного PDF (ревизия 1), её строка в БД сохраняется.
-        for pitstop_key in ("pitstop", "pitstop_baseline"):
-            pitstop = order.get(pitstop_key) or {}
-            check_id = str(pitstop.get("check_id") or "")
-            if check_id:
-                reports = pitstop.get("reports") or {}
-                pitstop["reports"] = {
-                    "json_url": (
-                        f"/api/pitstop-checks/{check_id}/reports/json"
-                        if reports.get("json_url")
-                        else None
-                    ),
-                    "xml_url": (
-                        f"/api/pitstop-checks/{check_id}/reports/xml"
-                        if reports.get("xml_url")
-                        else None
-                    ),
-                }
-        for index, item in enumerate(order.get("files") or []):
-            file_id = str(item.get("file_result_id") or item.get("id") or f"{run_id}:{order_id}:{index}")
-            item["id"] = file_id
-            item["filename"] = item.get("filename") or item.get("name")
-            parsed = item.get("parsed") or {}
-            item["side"] = item.get("side") or parsed.get("side")
-            item["format"] = item.get("format") or item.get("actual_format")
-            item["width_mm"] = item.get("width_mm") or item.get("actual_width_mm")
-            item["height_mm"] = item.get("height_mm") or item.get("actual_height_mm")
-            item["source_url"] = f"/api/files/{file_id}/source"
-            if (
-                item.get("has_unflattened_layers")
-                and str(item.get("filename") or "").lower().endswith((".tif", ".tiff"))
-            ):
-                item["layered_tiff_export_url"] = (
-                    f"/api/checks/{run_id}/orders/{order_ref}/layered-tiff-export/{file_id}"
+    order_id = str(order.get("order_id") or order.get("id") or "")
+    order_ref = _custom_preview_storage_id(run, order)
+    _ensure_return_suggestions(order)
+    order["html_url"] = f"/runs/{run_id}/report"
+    order["json_url"] = f"/api/checks/{run_id}/export.json"
+    if order.get("actions"):
+        order["action_result"] = stored_action_result(order_id, order["actions"][-1])
+    fix_base = f"/api/checks/{run_id}/orders/{order_ref}/callas/fix"
+    if order.get("pdf_path"):
+        order["pdf_url"] = f"/api/orders/{order_ref}/pdf?run_id={run_id}"
+        # Только исправление этой проверки: новая сборка заказа под тем же именем
+        # не наследует результат прошлой (иначе печать ждёт решения, которое уже не принять).
+        fix_state = read_callas_fix_state_for_run(order["pdf_path"], run_id)
+        if fix_state:
+            order["callas_fix"] = {"comparison": callas_fix_payload(fix_state, fix_base)}
+        order["print_blockers"] = print_blockers(order, fix_state)
+        order["print_mode"] = print_mode(order["print_blockers"])
+        # Жёлтый заказ с диагностическим PDF: при печати собирается итоговый PDF.
+        order["print_build"] = needs_print_build(order)
+    elif input_path:
+        order["print_blockers"] = print_blockers(order)
+        order["print_mode"] = print_mode(order["print_blockers"])
+        # Итогового PDF нет (например, ошибка размера): исправлять можно исходные файлы (PDF и растры).
+        input_root = input_path.resolve()
+        for index, entry in enumerate(order.get("files") or []):
+            source = _source_pdf_path(input_root, entry)
+            if source is None:
+                continue
+            file_id = _order_file_id(run_id, order, index, entry)
+            entry["callas_fixable"] = True
+            entry["callas_fix_file_id"] = file_id
+            fix_state = read_callas_fix_state(source)
+            entry["callas_fix"] = {
+                "comparison": source_fix_comparison(
+                    fix_state,
+                    f"{fix_base}/source/{quote(file_id, safe='')}",
+                    run,
+                    order,
+                    entry,
                 )
-            if item.get("preview_path") or order.get("preview_paths"):
-                # Ревизия PDF в URL: после принятого исправления адрес меняется, и карточка
-                # перезагружает превью вместо того, чтобы показывать закэшированное старое.
-                revision = order.get("current_pdf_revision")
-                item["preview_url"] = f"/api/files/{file_id}/preview" + (f"?rev={revision}" if revision else "")
-                separator = "&" if revision else "?"
-                item["thumbnail_url"] = f"{item['preview_url']}{separator}size=thumbnail"
-                item["full_preview_url"] = f"{item['preview_url']}{separator}size=full"
-    return values
+            }
+    customer_preview = order.get("customer_preview")
+    if isinstance(customer_preview, dict) and not customer_preview.get("url"):
+        # Сохранено без адреса (например, CLI): адрес ручки схемы заказчика.
+        order["customer_preview"] = public_customer_preview(
+            customer_preview, run_id, str(order.get("aggregate_id") or order_ref)
+        )
+    preview_storage_id = order_ref
+    if input_path and custom_return_preview_path(preview_storage_id, input_path=input_path):
+        order["custom_preview_url"] = (
+            f"/api/checks/{run_id}/orders/{order_ref}/return-preview"
+        )
+    # pitstop_baseline — проверка исходного PDF (ревизия 1), её строка в БД сохраняется.
+    for pitstop_key in ("pitstop", "pitstop_baseline"):
+        pitstop = order.get(pitstop_key) or {}
+        check_id = str(pitstop.get("check_id") or "")
+        if check_id:
+            reports = pitstop.get("reports") or {}
+            pitstop["reports"] = {
+                "json_url": (
+                    f"/api/pitstop-checks/{check_id}/reports/json"
+                    if reports.get("json_url")
+                    else None
+                ),
+                "xml_url": (
+                    f"/api/pitstop-checks/{check_id}/reports/xml"
+                    if reports.get("xml_url")
+                    else None
+                ),
+            }
+    for index, item in enumerate(order.get("files") or []):
+        file_id = str(item.get("file_result_id") or item.get("id") or f"{run_id}:{order_id}:{index}")
+        item["id"] = file_id
+        item["filename"] = item.get("filename") or item.get("name")
+        parsed = item.get("parsed") or {}
+        item["side"] = item.get("side") or parsed.get("side")
+        item["format"] = item.get("format") or item.get("actual_format")
+        item["width_mm"] = item.get("width_mm") or item.get("actual_width_mm")
+        item["height_mm"] = item.get("height_mm") or item.get("actual_height_mm")
+        item["source_url"] = f"/api/files/{file_id}/source"
+        if (
+            item.get("has_unflattened_layers")
+            and str(item.get("filename") or "").lower().endswith((".tif", ".tiff"))
+        ):
+            item["layered_tiff_export_url"] = (
+                f"/api/checks/{run_id}/orders/{order_ref}/layered-tiff-export/{file_id}"
+            )
+        if item.get("preview_path") or order.get("preview_paths"):
+            # Ревизия PDF в URL: после принятого исправления адрес меняется, и карточка
+            # перезагружает превью вместо того, чтобы показывать закэшированное старое.
+            revision = order.get("current_pdf_revision")
+            item["preview_url"] = f"/api/files/{file_id}/preview" + (f"?rev={revision}" if revision else "")
+            separator = "&" if revision else "?"
+            item["thumbnail_url"] = f"{item['preview_url']}{separator}size=thumbnail"
+            item["full_preview_url"] = f"{item['preview_url']}{separator}size=full"
+    # Раскладка сгиба (services/fold_layout.py): только у заказа с postpress.fold.
+    fold_layout = build_fold_layout(
+        order,
+        run_id=run_id,
+        run_status=str(run.get("status") or ""),
+        input_root=input_path.resolve() if str(input_path) not in {"", "."} else None,
+    )
+    if fold_layout is not None:
+        order["fold_layout"] = fold_layout
+    else:
+        order.pop("fold_layout", None)
+    return order
 
 
 def _public_run(run: dict[str, Any]) -> dict[str, Any]:
@@ -1284,6 +1309,14 @@ def create_app(
             else None
         ),
     )
+    workflow = application.state.order_workflow
+    application.state.fold_layout_service = FoldLayoutService(
+        coordinator,
+        guard=lambda run_id, order: workflow.order_guard(
+            run_id, order, "fold", require_stored=False
+        ),
+        public_order=_public_order,
+    )
     application.state.log_path = log_path
     application.state.allowed_roots = allowed_roots or ALLOWED_ROOTS
     application.state.default_input_dir = default_input_dir or DEFAULT_INPUT_DIR
@@ -1360,6 +1393,9 @@ def create_app(
         create_customer_preview_router(
             protected=protected, resolve_order=_lowres_preview_order
         )
+    )
+    application.include_router(
+        create_fold_router(protected=protected, resolve_order=_lowres_preview_order)
     )
     application.include_router(create_order_fetch_router(protected=protected))
 
@@ -1540,8 +1576,17 @@ def create_app(
         dependencies=[Depends(protected)],
     )
     def get_order(request: Request, run_id: str, order_id: str) -> dict[str, Any]:
-        _, order = _find_order(_get_coordinator(request), order_id, run_id)
-        return _ensure_return_suggestions(order)
+        run, order = _find_order(_get_coordinator(request), order_id, run_id)
+        order = _ensure_return_suggestions(order)
+        fold_layout = build_fold_layout(
+            order,
+            run_id=run_id,
+            run_status=str(run.get("status") or ""),
+            input_root=Path((run.get("options") or {}).get("input_path") or ".").resolve(),
+        )
+        if fold_layout is not None:
+            order["fold_layout"] = fold_layout
+        return order
 
     @application.get(
         "/api/checks/{run_id}/orders/{order_id}/actions",

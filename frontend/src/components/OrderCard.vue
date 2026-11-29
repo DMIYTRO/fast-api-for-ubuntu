@@ -162,7 +162,8 @@ const foldLabel = computed(() => {
   const operation = fold.value.operation || props.order?.postpress?.fold?.operation || "Сгиб";
   const typeLabel = FOLD_TYPE_LABELS[fold.value.type];
   if (!foldLayout.value) return fold.value.label || `${operation}: ${typeLabel || "схема"} · ${foldCount.value}`;
-  const base = typeLabel ? `${operation}: ${typeLabel} · ${foldCount.value}` : foldLayout.value.label || `${operation}: схема · ${foldCount.value}`;
+  // Подпись раскладки от сервера (для биговки — «Биговка · 3», без «Биг: биговка»).
+  const base = foldLayout.value.label || (typeLabel ? `${operation}: ${typeLabel} · ${foldCount.value}` : `${operation}: схема · ${foldCount.value}`);
   const axis = AXIS_LABELS[foldLayout.value.axis || foldLayout.value.sides?.face?.axis];
   const source = SOURCE_LABELS[foldLayout.value.source];
   return [base, typeLabel ? axis : "", source].filter(Boolean).join(" · ");

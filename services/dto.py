@@ -199,6 +199,9 @@ def order_check_to_dto(
         result["prepress"] = value.prepress
     if value.check_policy is not None:
         result["check_policy"] = dict(value.check_policy)
+    if value.fold_override:
+        # Раскладка сгиба оператора (services/fold_layout.py) переживает пересборку DTO.
+        result["fold_override"] = dict(value.fold_override)
     if value.side_alignment:
         # Заказ собран с повёрнутой стороной: ошибка заказа для оператора (не в
         # ``OrderCheck.errors``, иначе заказ не собирался бы).
