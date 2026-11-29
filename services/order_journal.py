@@ -67,6 +67,7 @@ JOURNAL_EVENT_TYPES: tuple[str, ...] = (
     "order.print_build",
     "order.file_transition_rolled_back",
     "order.customer_preview",
+    "order.fold_layout",
 )
 
 #: Локальные коды нарушения правила страниц (жёсткая ошибка, см. CLAUDE.md).
@@ -741,6 +742,41 @@ class _Attempt:
         )
 
 
+_FOLD_AXIS_TEXT = {"width": "вертикально", "height": "горизонтально"}
+
+
+def _fold_layout_entry(data: Mapping[str, Any], at: str | None, event_id: Any) -> dict[str, Any]:
+    """Оператор изменил раскладку сгиба (``order.fold_layout``) или вернул авто."""
+    fold = _mapping(data.get("fold"))
+    before, after = _mapping(fold.get("before")), _mapping(fold.get("after"))
+    reset = fold.get("action") == "reset" or after.get("auto") is True
+    if reset:
+        title = "Сгиб: возвращён автоматический"
+    else:
+        label = str(after.get("label") or "Сгиб")
+        axis = _FOLD_AXIS_TEXT.get(str(after.get("axis") or ""), "ось авто")
+        title = f"{label}, {axis} (оператор)"
+    parts = []
+    lines = [item for item in _list(after.get("lines_mm")) if isinstance(item, (int, float))]
+    if lines and not reset:
+        parts.append("линии вручную: " + "; ".join(_num(round(float(item), 2)) for item in lines) + " мм")
+    if not reset and after.get("back_mirrored") is False:
+        parts.append("оборот не зеркальный")
+    if before.get("label"):
+        parts.append(f"было: {before.get('label')}" + ("" if before.get("auto") else " (оператор)"))
+    return _entry(
+        KIND_OPERATOR, "fold_layout_changed", "operator", title,
+        detail="; ".join(parts) or None, at=at, outcome="reset" if reset else "applied",
+        data={
+            "event_id": event_id,
+            "action": "reset" if reset else "saved",
+            "before": dict(before) or None,
+            "after": dict(after) or None,
+            "version": after.get("version"),
+        },
+    )
+
+
 def _operator_changes(
     order: Mapping[str, Any], events: list[dict[str, Any]], revisions: Sequence[Mapping[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -852,6 +888,8 @@ def _operator_changes(
                     "source_pdf_revision": data.get("pdf_revision"),
                 },
             ))
+        elif kind == "order.fold_layout":
+            entries.append(_fold_layout_entry(data, at, event["id"]))
         elif kind == "order.lowres_preview.attached":
             entries.append(_entry(
                 KIND_OPERATOR, "operator:lowres_preview_attached", "operator",

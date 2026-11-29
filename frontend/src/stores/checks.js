@@ -297,6 +297,30 @@ export const useChecksStore = defineStore("checks", {
         await this.loadOrders(this.page).catch(() => {});
       }
     },
+    // Заказ из ответа действия ({order: <DTO>}, например PUT/DELETE …/fold): заменить карточку без
+    // перечитывания страницы. Прогон к этому моменту обычно завершён и поток событий закрыт.
+    applyOrderUpdate(order) {
+      if (!order || typeof order !== "object") return;
+      const orderData = decorateOrder(order, this.activeRun?.id);
+      orderEventRevision += 1;
+      const index = this.orders.findIndex((item) => sameOrderIdentity(item, orderData));
+      if (index >= 0) {
+        const previous = this.orders[index];
+        const updated = { ...previous, ...orderData };
+        this.orders.splice(index, 1, updated);
+        const id = orderIdentity(updated);
+        if (this.selected.includes(id)) this.selectedOrderSnapshots[id] = updated;
+        this._dropSelectionWhenPrintBecomesBlocked(id, previous, updated);
+        return;
+      }
+      const key = Object.keys(this.selectedOrderSnapshots).find((item) => sameOrderIdentity(this.selectedOrderSnapshots[item], orderData));
+      if (key) {
+        const previous = this.selectedOrderSnapshots[key];
+        const updated = { ...previous, ...orderData };
+        this.selectedOrderSnapshots[key] = updated;
+        this._dropSelectionWhenPrintBecomesBlocked(key, previous, updated);
+      }
+    },
     applyEvent(event) {
       this.events.unshift(event);
       this.events = this.events.slice(0, 100);

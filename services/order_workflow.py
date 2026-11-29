@@ -54,7 +54,10 @@ from .pdf_revision_validation import readable_pdf, validate_pdf_revision
 from .return_preview import (
     prepare_return_preview_name, selected_custom_return_preview,
 )
+from config.profiles import get_profile
+
 from .callas.renderer import dpi_for_longest_side, render_pdf_to_pngs
+from .fold_layout import pdf_fold_overlay, render_pdf_fold_previews
 from .pitstop.baseline import FixBaselinePolicy, apply_fix_baseline, is_original_check
 from .layered_tiff_print import (
     ReviewedLayeredPdfError,
@@ -156,6 +159,18 @@ class OrderWorkflowService:
     @contextmanager
     def correction_guard(self, run_id: str, order: dict[str, Any]):
         """Serialize correction acceptance with print/return for the same order."""
+        with self.order_guard(run_id, order, "correct"):
+            yield
+
+    @contextmanager
+    def order_guard(
+        self, run_id: str, order: dict[str, Any], action: str, *, require_stored: bool = True
+    ):
+        """Claim the order for ``action`` so print/return/fixes do not run meanwhile.
+
+        ``require_stored=False`` — an order without a database row (in-memory
+        repository) is not claimed instead of refused.
+        """
         with self.session_factory() as session:
             query = select(OrderResult.id).where(
                 OrderResult.run_id == run_id,
@@ -165,8 +180,11 @@ class OrderWorkflowService:
                 query = query.where(OrderResult.customer_id == str(order["customer_id"]))
             stored_id = session.scalar(query)
         if stored_id is None:
+            if not require_stored:
+                yield
+                return
             raise FileLifecycleError("Заказ для исправления не найден.")
-        if self._claim_action(stored_id, "correct") is not None:
+        if self._claim_action(stored_id, action) is not None:
             raise FileLifecycleError("Над заказом уже выполняется другое действие.")
         try:
             yield
@@ -325,7 +343,9 @@ class OrderWorkflowService:
                 dpi = dpi_for_longest_side(longest, longest, 480)
                 targets = [preview_dir / f"page-{index + 1}_preview.png" for index in range(page_count)]
                 if targets:
-                    render_pdf_to_pngs(candidate, dpi, targets)
+                    self._render_revision_previews(
+                        run, order, candidate, targets, dpi=dpi, longest_pt=longest
+                    )
                 previews = [str(target) for target in targets]
             except Exception as exc:
                 if prebuilt is not None:
@@ -371,6 +391,38 @@ class OrderWorkflowService:
                     routed.unlink(missing_ok=True)
                 raise
         return updated, pitstop, revision, sha256
+
+    @staticmethod
+    def _render_revision_previews(
+        run: dict[str, Any],
+        order: dict[str, Any],
+        candidate: Path,
+        targets: list[Path],
+        *,
+        dpi: int,
+        longest_pt: float,
+    ) -> None:
+        """Превью страниц ревизии; у заказа со сгибом — с разметкой (и правкой оператора).
+
+        Сгиб рисуется так же, как при проверке (``services/fold_layout.py``), и рядом
+        кладётся база для редактора. Сбой разметки не мешает ревизии: тогда
+        страницы рендерятся без неё, как у заказа без сгиба.
+        """
+        overlay = pdf_fold_overlay(order)
+        if overlay is not None:
+            try:
+                profile = get_profile(str(run["options"].get("direction") or "digital"))
+                render_pdf_fold_previews(
+                    candidate, targets, overlay,
+                    longest_pt=longest_pt, safe_zone_mm=profile.safe_zone_mm,
+                )
+                return
+            except Exception:  # noqa: BLE001 — превью без разметки лучше, чем никакого
+                logger.warning(
+                    "order.revision_fold_preview_failed order_id=%s",
+                    order.get("order_id"), exc_info=True,
+                )
+        render_pdf_to_pngs(candidate, dpi, targets)
 
     def _print_build_key(
         self, run: dict[str, Any], order: dict[str, Any], command: OrderActionCommand

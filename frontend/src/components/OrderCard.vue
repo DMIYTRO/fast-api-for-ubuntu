@@ -18,9 +18,11 @@ const SHOW_NORM = false;
 import InkCoverage from "./InkCoverage.vue";
 import { availableFixes, checkPolicyBadge, disabledFixes, fontLabel, fontsInfo, iccOff, isOverprintGroup, recommendedFixes, sizeFixBadge, visiblePrepressNotices } from "./prepress.js";
 import { inkCoverageFlagLabel, inkCoverageMainFlag, inkCoverageTitle } from "./inkCoverage.js";
+import { AXIS_LABELS, FOLD_TYPE_LABELS, FOLD_TYPE_VALUES, SOURCE_LABELS } from "./foldLayout.js";
 
 const props = defineProps({ order: Object, runId: String, selected: Boolean, reasons: Array, paidDesign: { type: Boolean, default: true }, designCost: { type: String, default: "0" } });
-const emit = defineEmits(["toggle", "decide", "return-comment", "return-design", "return-cost", "fix-applied"]);
+// order-updated(order) — сервер вернул обновлённый заказ (правка сгиба): стор заменяет карточку.
+const emit = defineEmits(["toggle", "decide", "return-comment", "return-design", "return-cost", "fix-applied", "order-updated"]);
 const expanded = ref(false);
 const busy = ref(false);
 const uploadInput = ref(null);
@@ -145,27 +147,38 @@ const format = (file) => file?.format || file?.actual_format || "—";
 const rotation = (file) => file ? `${file.rotation_degrees || 0}°` : "—";
 // Заказ отменён клиентом в Сборке: не проверялся, исходники перенесены в Cancelled.
 const sborkaCancelled = computed(() => props.order?.sborka_cancelled || null);
-const fold = computed(() => props.order?.postpress?.fold || null);
+// Сгиб: раскладка fold_layout (ось, источник, правка оператором), у старых прогонов — postpress.fold.
+const foldLayout = computed(() => {
+  const layout = props.order?.fold_layout;
+  return layout && typeof layout === "object" ? layout : null;
+});
+const fold = computed(() => foldLayout.value || props.order?.postpress?.fold || null);
 const foldCount = computed(() => {
   const count = Number(fold.value?.count);
   return Number.isFinite(count) && count > 0 ? count : "?";
 });
 const foldLabel = computed(() => {
   if (!fold.value) return "";
-  const labels = {
-    "half-fold": "пополам",
-    "c-fold": "намотка",
-    "z-fold": "гармошка",
-  };
-  const operation = fold.value.operation || "Сгиб";
-  return fold.value.label || `${operation}: ${labels[fold.value.type] || "схема"} · ${foldCount.value}`;
+  const operation = fold.value.operation || props.order?.postpress?.fold?.operation || "Сгиб";
+  const typeLabel = FOLD_TYPE_LABELS[fold.value.type];
+  if (!foldLayout.value) return fold.value.label || `${operation}: ${typeLabel || "схема"} · ${foldCount.value}`;
+  // Подпись раскладки от сервера (для биговки — «Биговка · 3», без «Биг: биговка»).
+  const base = foldLayout.value.label || (typeLabel ? `${operation}: ${typeLabel} · ${foldCount.value}` : `${operation}: схема · ${foldCount.value}`);
+  const axis = AXIS_LABELS[foldLayout.value.axis || foldLayout.value.sides?.face?.axis];
+  const source = SOURCE_LABELS[foldLayout.value.source];
+  return [base, typeLabel ? axis : "", source].filter(Boolean).join(" · ");
 });
 const foldSupported = computed(() => {
   if (!fold.value) return false;
+  if (foldLayout.value) return !foldLayout.value.needs_confirmation && foldLayout.value.drawable !== false && FOLD_TYPE_VALUES.includes(foldLayout.value.type);
   if (typeof fold.value.supported === "boolean") return fold.value.supported;
-  return ["half-fold", "c-fold", "z-fold"].includes(fold.value.type);
+  return FOLD_TYPE_VALUES.includes(fold.value.type);
 });
-const foldTitle = computed(() => foldSupported.value ? foldLabel.value : `${foldLabel.value}. Схема фальцовки требует настройки`);
+const foldTitle = computed(() => {
+  if (!foldSupported.value) return `${foldLabel.value}. Схема фальцовки требует настройки: выберите тип в «Сгиб…»`;
+  const changed = foldLayout.value?.source === "operator" && foldLayout.value.changed_by ? `. Изменил: ${foldLayout.value.changed_by}` : "";
+  return `${foldLabel.value}${changed}`;
+});
 const postpressIcons = {
   lamination: "M3 6h14v9H3zM5 4h14v9",
   rounding: "M3 17V8a5 5 0 0 1 5-5h9M7 17v-6a4 4 0 0 1 4-4h6",
@@ -401,7 +414,7 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
             <PreviewImage :src="customerPreview.url" alt="Схема заказчика" :eager="true" />
           </div>
         </Teleport>
-        <PreviewViewer :files="files" :has-production-pdf="Boolean(order.pdf_path || order.pdf_url)" @retry-layered-tiff="retryLayeredTiffPreview" />
+        <PreviewViewer :files="files" :has-production-pdf="Boolean(order.pdf_path || order.pdf_url)" :order="order" :run-id="runId || ''" @retry-layered-tiff="retryLayeredTiffPreview" @fold-saved="emit('order-updated', $event)" />
         <div class="custom-preview" @dragover.prevent @drop.prevent="onDrop">
           <input ref="uploadInput" type="file" accept="image/jpeg,image/png" hidden @change="uploadPreview($event.target.files?.[0])">
           <button type="button" class="button secondary small" :disabled="uploadingPreview" @click="choosePreview">{{ uploadingPreview ? "Загрузка…" : "Загрузить превью для возврата" }}</button>

@@ -802,4 +802,38 @@ describe("run kits", () => {
     expect(store.orders[0].customer_comment).toBe("текст");
     expect(store.orders[0].status).toBe("warning");
   });
+
+  it("applies a fold layout change from the SSE stream", () => {
+    const store = useChecksStore();
+    store.activeRun = { id: "run-1", progress: 0 };
+    store.orders = [{ aggregate_id: "42:200", customer_id: "42", order_id: "200", status: "passed", customer_comment: "текст", files: [] }];
+    const foldLayout = { type: "c-fold", count: 2, axis: "height", source: "operator", version: "4" };
+    store.applyEvent({
+      type: "order.fold_layout", run_id: "run-1", aggregate_id: "42:200", customer_id: "42", order_id: "200", status: "passed",
+      order: { aggregate_id: "42:200", customer_id: "42", order_id: "200", status: "passed", fold_layout: foldLayout, files: [] },
+    });
+    expect(store.orders[0].fold_layout).toEqual(foldLayout);
+    expect(store.orders[0].customer_comment).toBe("текст");
+  });
+
+  it("replaces a card and its selection snapshot with the order returned by an action", () => {
+    const store = useChecksStore();
+    store.activeRun = { id: "run-1", progress: 0 };
+    const order = { aggregate_id: "42:200", customer_id: "42", order_id: "200", status: "passed", kit: { main_id: "199" }, fold_layout: { version: "3" }, files: [] };
+    store.orders = [order, { aggregate_id: "42:201", customer_id: "42", order_id: "201", status: "passed", files: [] }];
+    store.toggle(order);
+    const id = orderIdentity(order);
+
+    store.applyOrderUpdate({ aggregate_id: "42:200", customer_id: "42", order_id: "200", status: "passed", fold_layout: { version: "4", source: "operator" }, files: [{ filename: "a_face.pdf", side: "face" }] });
+
+    expect(store.orders).toHaveLength(2);
+    expect(store.orders[0].fold_layout).toEqual({ version: "4", source: "operator" });
+    expect(store.orders[0].kit).toEqual({ main_id: "199" });
+    expect(store.orders[0].files[0].filename).toBe("a_face.pdf");
+    expect(store.orders[0].files[0].id).toBeTruthy();
+    expect(store.selectedOrderSnapshots[id].fold_layout.version).toBe("4");
+    expect(store.orders[1].order_id).toBe("201");
+    store.applyOrderUpdate(null);
+    expect(store.orders).toHaveLength(2);
+  });
 });

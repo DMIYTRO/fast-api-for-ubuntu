@@ -26,6 +26,7 @@ _LABELS = {
     "order.callas_fix.reset": "Исправление Callas запущено заново: файл снова проверяется по исходнику",
     "order.lowres_preview.generated": "Построена разметка разрешения",
     "order.lowres_preview.attached": "Разметка разрешения приложена к возврату",
+    "order.fold_layout": "Изменена раскладка сгиба",
     "pdf.created": "PDF создан",
 }
 

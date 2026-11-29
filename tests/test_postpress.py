@@ -22,8 +22,14 @@ def test_normalizes_supported_fold_aliases_and_unknowns():
     assert normalize_postpress("Сгиб: 2 garmoshka")["fold"]["type"] == "z-fold"
     assert normalize_postpress("2 fold z-fold")["fold"]["type"] == "z-fold"
     assert normalize_postpress("Сгиб: 2 окно")["fold"] == {
-        "type": "unknown",
+        "type": "gate-fold",
         "count": 2,
+        "operation": "Сгиб",
+        "needs_confirmation": False,
+    }
+    assert normalize_postpress("Сгиб : 3 непонятно")["fold"] == {
+        "type": "unknown",
+        "count": 3,
         "operation": "Сгиб",
         "needs_confirmation": True,
     }
@@ -40,6 +46,74 @@ def test_normalizes_supported_fold_aliases_and_unknowns():
         "label": "Сгиб: 1",
         "needs_confirmation": False,
     }
+
+
+def test_creases_and_gate_fold_from_sborka_text():
+    assert normalize_postpress("биговка : 1;")["fold"] == {
+        "type": "half-fold",
+        "count": 1,
+        "operation": "Биг",
+        "label": "Биг: 1",
+        "needs_confirmation": False,
+    }
+    assert normalize_postpress("биговка : 3;")["fold"] == {
+        "type": "crease",
+        "count": 3,
+        "operation": "Биг",
+        "label": "Биг: 3",
+        "needs_confirmation": False,
+    }
+    assert normalize_postpress("биговка : 2; Сгиб : 2 намотка;")["fold"]["type"] == "c-fold"
+    # «Сгиб» without a type next to creases stays for the operator to confirm.
+    assert normalize_postpress("биговка : 2; Сгиб : 2;")["fold"]["type"] == "unknown"
+    # «окно» outside the fold part is not a gate fold.
+    fold = normalize_postpress("Вырубка окна : 1; Сгиб : 2 намотка;")["fold"]
+    assert fold["type"] == "c-fold"
+    assert normalize_postpress("Сгиб : 2 окно;")["fold"]["type"] == "gate-fold"
+
+
+def test_fold_overlay_from_postpress_and_override():
+    from processing.models import FileCheck, ParsedFilename
+
+    def order(post_text, files=()):
+        return OrderCheck("100", "42", files=list(files), postpress=normalize_postpress(post_text))
+
+    assert BatchProcessorAdapter._fold_overlay(OrderCheck("100", "42")) is None
+    assert BatchProcessorAdapter._fold_overlay(order("скругление углов : 4")) is None
+    assert BatchProcessorAdapter._fold_overlay(order("Сгиб : 2 намотка")) == {
+        "type": "c-fold", "count": 2, "confirmed": True, "draw": True,
+        "axis": None, "lines_mm": None, "back_mirrored": True,
+    }
+    assert BatchProcessorAdapter._fold_overlay(order("Сгиб : 2 окно"))["type"] == "gate-fold"
+    assert BatchProcessorAdapter._fold_overlay(order("биговка : 4"))["count"] == 4
+    unknown = BatchProcessorAdapter._fold_overlay(order("Сгиб : 3 непонятно"))
+    assert unknown["draw"] is False and unknown["confirmed"] is False
+
+    override = {"type": "z-fold", "count": 3, "axis": "height", "lines_mm": [50, 100, 150],
+                "back_mirrored": False, "by": "ignored"}
+    settled = BatchProcessorAdapter._fold_overlay(order("Сгиб : 3 непонятно"), override=override)
+    assert settled == {
+        "type": "z-fold", "count": 3, "confirmed": True, "draw": True,
+        "axis": "height", "lines_mm": [50.0, 100.0, 150.0], "back_mirrored": False,
+    }
+    axis_only = BatchProcessorAdapter._fold_overlay(order("Сгиб : 2 намотка"), override={"axis": "height"})
+    assert axis_only["type"] == "c-fold" and axis_only["axis"] == "height" and axis_only["draw"]
+
+    face = FileCheck(Path("a-face.pdf"), parsed=ParsedFilename("42", "100", 210, 297, 4, 4, "face"))
+    back = FileCheck(Path("a-back.pdf"), parsed=ParsedFilename("42", "100", 210, 297, 4, 4, "back"))
+    two_sided = order("Сгиб : 2 намотка", [back, face])
+    per_file = BatchProcessorAdapter._fold_overlays_for_files(two_sided)
+    assert per_file[face.path]["trim_mm"] == [210.0, 297.0]
+    pdf = BatchProcessorAdapter._fold_overlay_for_pdf(two_sided)
+    assert pdf["trim_mm"] == [210.0, 297.0]
+    assert pdf["page_sides"] == {1: "face", 2: "back"}
+    assert "span_mm" not in pdf and pdf["axis"] is None
+
+    duplex = FileCheck(Path("d.pdf"), parsed=ParsedFilename("42", "100", 90, 50, 4, 4, "face"), page_count=2)
+    pdf = BatchProcessorAdapter._fold_overlay_for_pdf(order("Сгиб : 1", [duplex]))
+    assert pdf["page_sides"] == {1: "face", 2: "back"} and pdf["trim_mm"] == [90.0, 50.0]
+    # An unknown fold still gives an overlay (no guides) so the editor base is saved.
+    assert BatchProcessorAdapter._fold_overlay_for_pdf(order("Сгиб : 7 ???", [duplex]))["draw"] is False
 
 
 def test_order_dto_includes_postpress_metadata():

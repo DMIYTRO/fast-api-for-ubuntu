@@ -1,11 +1,35 @@
 <script setup>
 import { computed, ref } from "vue";
 import PreviewImage from "./PreviewImage.vue";
+import FoldEditor from "./FoldEditor.vue";
 
-const props = defineProps({ files: Array, hasProductionPdf: { type: Boolean, default: false } });
-const emit = defineEmits(["retry-layered-tiff"]);
+// order/runId нужны кнопке «Сгиб…» (fold_layout заказа) и перезагрузке превью после правки сгиба.
+const props = defineProps({ files: Array, hasProductionPdf: { type: Boolean, default: false }, order: { type: Object, default: null }, runId: { type: String, default: "" } });
+// fold-saved(order) — сервер сохранил раскладку сгиба и вернул обновлённый заказ.
+const emit = defineEmits(["retry-layered-tiff", "fold-saved"]);
 const zoomed = ref(null);
 const rotation = ref({});
+const foldEditorOpen = ref(false);
+
+const foldLayout = computed(() => {
+  const layout = props.order?.fold_layout;
+  return layout && typeof layout === "object" ? layout : null;
+});
+const foldOrderId = computed(() => String(props.order?.aggregate_id ?? props.order?.order_id ?? props.order?.id ?? ""));
+const foldEditable = computed(() => Boolean(foldLayout.value) && foldLayout.value.editable !== false && Boolean(props.runId) && Boolean(foldOrderId.value));
+const foldButtonTitle = computed(() => {
+  if (!foldLayout.value) return "";
+  if (foldLayout.value.editable === false) return foldLayout.value.edit_blocked_reason || "Правка сгиба недоступна";
+  if (foldLayout.value.needs_confirmation) return "Тип сгиба не распознан: выберите тип и проверьте линии";
+  return "Изменить ось, тип и положение линий сгиба";
+});
+// Версия раскладки в URL превью: после сохранения перерисованные превью загружаются заново.
+const foldVersion = computed(() => {
+  const version = foldLayout.value?.version;
+  return version != null && version !== "" ? String(version) : "";
+});
+function openFoldEditor() { if (foldEditable.value) foldEditorOpen.value = true; }
+function onFoldSaved(order) { if (order) emit("fold-saved", order); }
 
 const bySide = computed(() => {
   const files = props.files || [];
@@ -57,14 +81,15 @@ const sheetAspect = (file) => {
     : { aspectRatio: `${w} / ${h}`, height: "100%", width: "auto" };
 };
 
-const previewUrl = (file) => file?.thumbnail_url || file?.preview_url || (file?.id ? `/api/files/${encodeURIComponent(file.id)}/preview?size=thumbnail` : "");
 const withQuery = (url, key, value) => {
   const [path, query = ""] = url.split("?");
   const params = new URLSearchParams(query);
   params.set(key, value);
   return `${path}?${params.toString()}`;
 };
-const fullPreviewUrl = (file) => file?.full_preview_url || withQuery(previewUrl(file), "size", "full");
+const versioned = (url) => (url && foldVersion.value ? withQuery(url, "v", foldVersion.value) : url);
+const previewUrl = (file) => versioned(file?.thumbnail_url || file?.preview_url || (file?.id ? `/api/files/${encodeURIComponent(file.id)}/preview?size=thumbnail` : ""));
+const fullPreviewUrl = (file) => versioned(file?.full_preview_url || withQuery(previewUrl(file), "size", "full"));
 
 function rotate(file) { rotation.value[file.id] = ((rotation.value[file.id] || 0) + 90) % 360; }
 function imageTransform(file) {
@@ -78,10 +103,21 @@ function imageTransform(file) {
 
 <template>
   <div class="preview-pair" :class="{ single: bySide.length === 1 }">
-    <div v-for="{ side, file, missing, aspect } in bySide" :key="`${side}:${file?.id || 'none'}`" class="preview-cell" :class="{ 'preview-cell-missing': missing }">
+    <div v-for="({ side, file, missing, aspect }, index) in bySide" :key="`${side}:${file?.id || 'none'}`" class="preview-cell" :class="{ 'preview-cell-missing': missing }">
       <div class="preview-label">
         <b>{{ side === "face" ? "Face" : "Back" }}</b>
-        <button v-if="file" title="Повернуть" @click="rotate(file)">↻</button>
+        <span class="preview-label-actions">
+          <button
+            v-if="index === 0 && foldLayout"
+            type="button"
+            class="preview-fold-button"
+            :class="{ attention: foldLayout.needs_confirmation }"
+            :disabled="!foldEditable"
+            :title="foldButtonTitle"
+            @click.stop="openFoldEditor"
+          >Сгиб…</button>
+          <button v-if="file" title="Повернуть" @click="rotate(file)">↻</button>
+        </span>
       </div>
       <div v-if="file && previewUrl(file)" class="preview-image" role="button" tabindex="0" :aria-label="`Открыть подробное превью: ${file.filename}`" @click="zoomed = file" @keydown.enter="zoomed = file">
         <PreviewImage
@@ -111,4 +147,20 @@ function imageTransform(file) {
       <PreviewImage :src="fullPreviewUrl(zoomed)" :alt="zoomed.filename" :eager="true" />
     </div>
   </Teleport>
+  <FoldEditor
+    v-if="foldEditorOpen && foldLayout"
+    :run-id="runId"
+    :order-id="foldOrderId"
+    :layout="foldLayout"
+    :title="`заказ № ${order?.order_id ?? order?.id ?? ''}`"
+    @saved="onFoldSaved"
+    @close="foldEditorOpen = false"
+  />
 </template>
+
+<style>
+.preview-label-actions{display:inline-flex;align-items:center;gap:6px}
+.preview-label .preview-fold-button{padding:2px 7px;font-size:10px;font-weight:800;letter-spacing:.04em;color:var(--ink)}
+.preview-label .preview-fold-button.attention{background:var(--amber-bg);color:var(--amber-ink)}
+.preview-label .preview-fold-button:disabled{opacity:.55;cursor:not-allowed}
+</style>

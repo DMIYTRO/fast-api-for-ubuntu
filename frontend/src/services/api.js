@@ -28,6 +28,10 @@ const lowResBase = (runId, orderId) =>
 const callasFixBase = (runId, orderId, fileId = "") =>
   `/api/checks/${encodeURIComponent(runId)}/orders/${encodeURIComponent(orderId)}/callas/fix${fileId ? `/source/${encodeURIComponent(fileId)}` : ""}`;
 
+// Раскладка сгиба заказа (server/fold_routes.py): расчёт без сохранения, сохранение, сброс на авто.
+const foldBase = (runId, orderId) =>
+  `/api/checks/${encodeURIComponent(runId)}/orders/${encodeURIComponent(orderId)}/fold`;
+
 export const api = {
   login: (password) => request("/api/auth/login", { method: "POST", body: JSON.stringify({ password }) }),
   logout: () => request("/api/auth/logout", { method: "POST" }),
@@ -53,6 +57,9 @@ export const api = {
   decideCallasFix: (runId, orderId, decision, fileId = "") => request(`${callasFixBase(runId, orderId, fileId)}/decision`, { method: "POST", body: JSON.stringify({ decision }) }),
   lowResPreview: (runId, orderId) => request(lowResBase(runId, orderId), { method: "POST" }),
   attachLowResPreview: (runId, orderId) => request(`${lowResBase(runId, orderId)}/attach`, { method: "POST" }),
+  foldPreview: (runId, orderId, body, options = {}) => request(`${foldBase(runId, orderId)}/preview`, { method: "POST", body: JSON.stringify(body), signal: options.signal }),
+  saveFold: (runId, orderId, body) => request(foldBase(runId, orderId), { method: "PUT", body: JSON.stringify(body) }),
+  resetFold: (runId, orderId) => request(foldBase(runId, orderId), { method: "DELETE" }),
   history: (params = {}) => request(`/api/order-history?${new URLSearchParams(params)}`),
   // Журнал заказа записи истории: найденные проблемы, автоисправления, действия оператора, решение.
   orderJournal: (actionId) => request(`/api/order-history/${encodeURIComponent(actionId)}/journal`),

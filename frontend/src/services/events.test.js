@@ -72,6 +72,14 @@ describe("connectRunEvents", () => {
     expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "order.customer_preview", event_id: "10", order }));
   });
 
+  it("delivers the fold layout change to the store as an order update", () => {
+    const onEvent = vi.fn();
+    connectRunEvents("run-1", { onEvent });
+    const order = { order_id: "1", fold_layout: { type: "c-fold", count: 2, axis: "height", source: "operator", version: "4" } };
+    FakeEventSource.instances[0].emit("order.fold_layout", { order_id: "1", order }, 11);
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "order.fold_layout", event_id: "11", order }));
+  });
+
   it("tracks ids of default (unnamed) messages and never moves the cursor backwards", () => {
     connectRunEvents("run-1", { onEvent: vi.fn() });
     const first = FakeEventSource.instances[0];

@@ -206,3 +206,22 @@ def preview_work_dir(preview_path: Path) -> Path:
     work_root = preview_cache_root(preview_path) / ".work"
     work_root.mkdir(parents=True, exist_ok=True)
     return work_root
+
+
+# --- Fold editor base images ----------------------------------------------
+# For an order with a fold every preview gets a "base": the same picture with
+# no markup (downscaled to the detailed rendition size) plus a JSON sidecar
+# with its geometry, so the fold guides can be redrawn without callas.
+FOLD_BASE_DIR = ".fold-base"
+
+
+def fold_base_path(preview_path: str | Path) -> Path:
+    """Base image of a preview: hidden ``.fold-base/`` beside it, same name."""
+    preview = Path(preview_path)
+    return preview.parent / FOLD_BASE_DIR / preview.name
+
+
+def fold_base_meta_path(preview_path: str | Path) -> Path:
+    """JSON sidecar of the base image: ``<base>.json`` (suffix appended)."""
+    base = fold_base_path(preview_path)
+    return base.with_name(f"{base.name}.json")
