@@ -37,6 +37,7 @@ from config.check_policies import (
     CheckPolicy,
 )
 from services.pitstop.baseline import verdict_from_counts
+from services.resolution_relief import ResolutionReliefData, relief_reason
 
 logger = logging.getLogger("image_magic.check_policy")
 
@@ -113,7 +114,9 @@ def restore_pre_policy(dto: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def apply_check_policy(
-    pitstop: Mapping[str, Any] | None, policy: str | CheckPolicy | None
+    pitstop: Mapping[str, Any] | None,
+    policy: str | CheckPolicy | None,
+    resolution_relief: ResolutionReliefData | None = None,
 ) -> dict[str, Any] | None:
     """DTO PitStop с учётом политики: справочные находки не влияют на вердикт.
 
@@ -122,7 +125,10 @@ def apply_check_policy(
     ``information`` (``policy_demoted``, ``policy_original_severity``), счётчики и
     ``verdict`` пересчитываются (исходные — ``counts_before_policy`` /
     ``verdict_before_policy``). Находка без категории в политике с правилами сохраняет
-    уровень и получает ``policy_unclassified``. Незавершённая проверка PitStop
+    уровень и получает ``policy_unclassified``. ``resolution_relief`` (изображения
+    проверенного PDF, ``services/resolution_relief.py``) снимает ложную 1150 в ЛЮБОЙ
+    политике, включая ``full``: находка понижается так же (``policy_demoted``), с причиной
+    в ``resolution_relief``. Незавершённая проверка PitStop
     (технический сбой) не меняется.
     """
     if pitstop is None:
@@ -147,7 +153,10 @@ def apply_check_policy(
         if severity not in _COUNT_KEYS or issue.get("hidden_by_baseline"):
             continue
         rule = resolved.rule_for(category.key if category else None)
-        if rule == INFO:
+        relief = relief_reason(issue, resolution_relief)
+        if rule == INFO or relief:
+            if rule != INFO:
+                issue["resolution_relief"] = relief
             issue["policy_demoted"] = True
             issue["policy_original_severity"] = severity
             issue["severity"] = _INFO_SEVERITY

@@ -33,6 +33,7 @@ from .order_kits import KitResolver, run_orders
 from .file_lifecycle import FileConflictError, FileLifecycle, FileLifecycleError
 from .callas_fix import read_state_for_run as read_callas_fix_state_for_run
 from .check_policy import PolicySettings, apply_check_policy, stored_order_policy
+from .resolution_relief import relief_for_pdf
 from .print_readiness import (
     is_forced_build,
     needs_print_build,
@@ -305,7 +306,10 @@ class OrderWorkflowService:
         if pitstop is not None:
             # После сравнения с исходником: справочные находки политики не влияют на статус.
             policy = stored_order_policy(order, run["options"], self.policy_settings)
-            pitstop = apply_check_policy(pitstop, policy["key"])
+            # Ложные находки 1150 (градиентные «лесенки», разрешение выше нормы по матрице)
+            # снимаются по изображениям того же PDF, который проверил PitStop.
+            relief = relief_for_pdf(candidate, get_profile(direction).min_dpi, inspection)
+            pitstop = apply_check_policy(pitstop, policy["key"], relief)
         if prebuilt is not None:
             if not readable_pdf(inspection):
                 raise FileLifecycleError(

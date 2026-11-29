@@ -136,7 +136,7 @@ class _Group:
     __slots__ = (
         "code", "severity", "source", "label", "count", "objects",
         "pages", "files", "samples", "has_locations", "unknown_objects", "fix_plan",
-        "policy_seen", "policy_demoted", "policy_unclassified", "category_label",
+        "policy_seen", "policy_demoted", "policy_unclassified", "category_label", "resolution_relief",
     )
 
     def __init__(self, code: str, severity: str, source: str, label: str) -> None:
@@ -157,12 +157,15 @@ class _Group:
         self.policy_demoted = False
         self.policy_unclassified = False
         self.category_label: str | None = None
+        self.resolution_relief: str | None = None
 
     def add_policy(self, issue: Mapping[str, Any]) -> None:
         if issue.get("policy_category") is not None or issue.get("policy_unclassified"):
             self.policy_seen = True
         self.policy_demoted = self.policy_demoted or issue.get("policy_demoted") is True
         self.policy_unclassified = self.policy_unclassified or issue.get("policy_unclassified") is True
+        if self.resolution_relief is None and isinstance(issue.get("resolution_relief"), str):
+            self.resolution_relief = issue["resolution_relief"]
         label = issue.get("policy_category_label")
         if label and self.category_label is None:
             self.category_label = str(label)
@@ -222,6 +225,8 @@ class _Group:
             result["policy_demoted"] = self.policy_demoted
             result["policy_unclassified"] = self.policy_unclassified
             result["category_label"] = self.category_label
+            if self.resolution_relief:
+                result["resolution_relief"] = self.resolution_relief
         return result
 
 

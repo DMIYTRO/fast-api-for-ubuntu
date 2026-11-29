@@ -96,7 +96,8 @@ const profileLabel = computed(() => {
         <span>
           {{ issue.samples?.[0] || issue.message }}
           <em v-if="issue.category_label" class="policy-category">{{ issue.category_label }}</em>
-          <small v-if="issue.policy_demoted" class="policy-note policy-demoted">не влияет на статус (облегчённая проверка)</small>
+          <small v-if="issue.policy_demoted && issue.resolution_relief" class="policy-note policy-demoted">не влияет на статус ({{ issue.resolution_relief === "gradient_ramp" ? "градиент, не изображение" : "разрешение не ниже нормы" }})</small>
+          <small v-else-if="issue.policy_demoted" class="policy-note policy-demoted">не влияет на статус (облегчённая проверка)</small>
           <small v-if="issue.policy_unclassified" class="policy-note policy-unclassified">новая проверка: не классифицирована</small>
         </span>
         <small v-if="groupDetails(issue)" class="pitstop-issue-count">{{ groupDetails(issue) }}</small>

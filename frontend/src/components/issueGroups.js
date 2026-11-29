@@ -108,12 +108,13 @@ class GroupBuilder {
     const key = `${source}\u0000${severity}\u0000${code}`;
     let group = this.groups.get(key);
     if (!group) {
-      group = { code, severity, source, label, count: 0, objectKeys: new Set(), pages: new Set(), files: [], samples: [], hasLocations: false, unknownObjects: false, occurrenceSum: 0, allOccurrences: true, policyDemoted: false, policyUnclassified: false, categoryLabel: "" };
+      group = { code, severity, source, label, count: 0, objectKeys: new Set(), pages: new Set(), files: [], samples: [], hasLocations: false, unknownObjects: false, occurrenceSum: 0, allOccurrences: true, policyDemoted: false, policyUnclassified: false, categoryLabel: "", resolutionRelief: "" };
       this.groups.set(key, group);
     }
     group.count += 1;
     if (policy) {
       if (policy.demoted) group.policyDemoted = true;
+      if (!group.resolutionRelief && policy.resolutionRelief) group.resolutionRelief = policy.resolutionRelief;
       if (policy.unclassified) group.policyUnclassified = true;
       if (!group.categoryLabel && policy.categoryLabel) group.categoryLabel = policy.categoryLabel;
     }
@@ -159,6 +160,7 @@ class GroupBuilder {
           policy_demoted: group.policyDemoted,
           policy_unclassified: group.policyUnclassified,
           category_label: group.categoryLabel,
+          ...(group.resolutionRelief ? { resolution_relief: group.resolutionRelief } : {}),
         };
       });
   }
@@ -180,6 +182,7 @@ function addPitStopIssues(builder, issues) {
       demoted: object.policy_demoted === true,
       unclassified: object.policy_unclassified === true,
       categoryLabel: typeof object.policy_category_label === "string" ? object.policy_category_label : "",
+      resolutionRelief: typeof object.resolution_relief === "string" ? object.resolution_relief : "",
     };
     builder.add({ source: "pitstop", severity, code, label: message, message, locations: locations || [], occurrences, policy });
   }

@@ -719,12 +719,12 @@ class BatchProcessor:
         dpi_x_values = [
             image.effective_dpi_x
             for image in image_infos
-            if image.effective_dpi_x is not None
+            if image.effective_dpi_x is not None and getattr(image, "counts_for_resolution", True)
         ]
         dpi_y_values = [
             image.effective_dpi_y
             for image in image_infos
-            if image.effective_dpi_y is not None
+            if image.effective_dpi_y is not None and getattr(image, "counts_for_resolution", True)
         ]
         check.dpi_x = min(dpi_x_values) if dpi_x_values else None
         check.dpi_y = min(dpi_y_values) if dpi_y_values else None
@@ -791,9 +791,11 @@ class BatchProcessor:
                 )
 
             for image in page.images:
+                # Градиентная «лесенка» (1 px по оси) и картинка целиком за краем страницы
+                # разрешения не имеют; цвет таких изображений проверяется ниже как обычно.
                 dpi_values = [
                     dpi for dpi in (image.effective_dpi_x, image.effective_dpi_y)
-                    if dpi is not None
+                    if dpi is not None and getattr(image, "counts_for_resolution", True)
                 ]
                 # Effective DPI is calculated from PDF points and therefore
                 # can be 299.99999999999994 for an exact 300 DPI placement.
