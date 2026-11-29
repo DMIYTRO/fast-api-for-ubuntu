@@ -632,3 +632,51 @@ describe("OrderCard side rotation", () => {
     expect(host.querySelector("[data-testid='side-rotation-indicator']")).toBeNull();
   });
 });
+
+describe("OrderCard fold badge", () => {
+  const layout = (extra = {}) => ({
+    type: "c-fold", count: 2, operation: "Сгиб", label: "Сгиб: намотка · 2", axis: "width", source: "auto",
+    back_mirrored: true, needs_confirmation: false, drawable: true, editable: true, version: "1", sides: {}, ...extra,
+  });
+  const fold = { type: "c-fold", count: 2, operation: "Сгиб", label: "Сгиб: намотка · 2" };
+
+  it("shows type, count, axis and source of the fold layout", () => {
+    const host = mount({ order_id: "1", status: "passed", files: [], postpress: { fold }, fold_layout: layout() });
+    const badge = host.querySelector(".fold-indicator");
+    expect(badge.querySelector("b").textContent).toBe("Сгиб: намотка · 2 · вертикально · авто");
+    expect(badge.classList.contains("unsupported")).toBe(false);
+  });
+
+  it("marks an operator layout and the horizontal axis", () => {
+    const host = mount({ order_id: "1", status: "passed", files: [], postpress: { fold }, fold_layout: layout({ axis: "height", source: "operator", changed_by: "admin" }) });
+    const badge = host.querySelector(".fold-indicator");
+    expect(badge.querySelector("b").textContent).toBe("Сгиб: намотка · 2 · горизонтально · оператор");
+    expect(badge.title).toContain("Изменил: admin");
+  });
+
+  it("names the new gate-fold and crease types", () => {
+    const gate = mount({ order_id: "1", status: "passed", files: [], fold_layout: layout({ type: "gate-fold", count: 2, label: "Сгиб: окно · 2" }) });
+    expect(gate.querySelector(".fold-indicator b").textContent).toBe("Сгиб: окно · 2 · вертикально · авто");
+    const crease = mount({ order_id: "2", status: "passed", files: [], postpress: { fold: { type: "crease", count: 3, operation: "Биговка" } } });
+    expect(crease.querySelector(".fold-indicator b").textContent).toBe("Биговка: биговка · 3");
+    expect(crease.querySelector(".fold-indicator").classList.contains("unsupported")).toBe(false);
+  });
+
+  it("flags an unrecognised fold that needs the operator", () => {
+    const host = mount({ order_id: "1", status: "passed", files: [], fold_layout: layout({ type: "unknown", label: "Сгиб: 2 окошко", needs_confirmation: true, drawable: false }) });
+    const badge = host.querySelector(".fold-indicator");
+    expect(badge.classList.contains("unsupported")).toBe(true);
+    expect(badge.querySelector("b").textContent).toBe("Сгиб: 2 окошко · авто");
+    expect(badge.title).toContain("выберите тип");
+  });
+
+  it("keeps the old badge from postpress.fold for runs without fold_layout", () => {
+    const host = mount({ order_id: "1", status: "passed", files: [], postpress: { fold: { type: "z-fold", count: 3, operation: "Сгиб" } } });
+    expect(host.querySelector(".fold-indicator b").textContent).toBe("Сгиб: гармошка · 3");
+  });
+
+  it("passes the order to the preview so the «Сгиб…» button appears", () => {
+    const host = mount({ order_id: "1", aggregate_id: "9:1", status: "passed", files: [{ id: "f", filename: "a_face.pdf", side: "face", thumbnail_url: "/f.png" }], fold_layout: layout() });
+    expect(host.querySelector(".preview-fold-button")).not.toBeNull();
+  });
+});
