@@ -9,10 +9,11 @@ import logging
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from config.check_policies import POLICY_FULL
 from config.profiles import get_profile
+from core.fold_geometry import MAX_FOLD_COUNT, SUPPORTED_FOLD_TYPES
 from processing.batch_processor import BatchProcessor
 from processing.models import FileCheck, OrderCheck, has_page_rule_violation
 from services.pitstop import (
@@ -44,6 +45,10 @@ from services.customer_preview import (
     valid_filename,
 )
 from services.postpress import normalize_customer_comment, normalize_postpress
+
+#: Fields of an operator fold layout (``order["fold_override"]``) that replace
+#: the automatic ones in ``BatchProcessorAdapter._fold_overlay``.
+FOLD_OVERRIDE_KEYS = ("type", "count", "axis", "lines_mm", "back_mirrored")
 from services.sborka_cancel import cancelled_orders, move_cancelled_order
 
 
@@ -473,35 +478,106 @@ class BatchProcessorAdapter:
                 )
 
     @staticmethod
-    def _fold_overlay(order: OrderCheck) -> dict[str, object] | None:
-        """Convert normalized Sborka metadata into renderer-only settings."""
+    def _fold_overlay(
+        order: OrderCheck, override: Mapping[str, Any] | None = None
+    ) -> dict[str, object] | None:
+        """Convert normalized Sborka metadata into renderer-only settings.
+
+        ``None`` only for an order without a fold.  A fold that cannot be drawn
+        (unknown type, needs confirmation, bad count) gives ``draw: False``, so
+        the preview keeps the ordinary frames but its editor base is saved.
+        ``override`` (operator layout: ``type``, ``count``, ``axis``,
+        ``lines_mm``, ``back_mirrored``) replaces the matching fields; an
+        override with a ``type`` also settles a fold that needed confirmation.
+        The axis is left automatic (``None``) unless the override sets it.
+        """
         fold = (order.postpress or {}).get("fold")
-        if not isinstance(fold, dict) or fold.get("needs_confirmation"):
+        if not isinstance(fold, dict):
             return None
-        fold_type = fold.get("type")
-        if fold_type not in {"half-fold", "c-fold", "z-fold"}:
-            return None
-        count = 1 if fold_type == "half-fold" else fold.get("count")
-        if not isinstance(count, int) or count < 1:
-            return None
-        return {"type": fold_type, "count": count, "confirmed": True}
+        values: dict[str, Any] = {
+            "type": fold.get("type"),
+            "count": fold.get("count"),
+            "axis": None,
+            "lines_mm": None,
+            "back_mirrored": True,
+        }
+        needs_confirmation = bool(fold.get("needs_confirmation"))
+        if override:
+            for key in FOLD_OVERRIDE_KEYS:
+                if key in override:
+                    values[key] = override[key]
+            if override.get("type"):
+                needs_confirmation = False
+        fold_type = values["type"]
+        count = values["count"]
+        if fold_type == "half-fold":
+            count = 1
+        elif fold_type == "gate-fold":
+            count = 2
+        drawable = (
+            not needs_confirmation
+            and fold_type in SUPPORTED_FOLD_TYPES
+            and isinstance(count, int)
+            and not isinstance(count, bool)
+            and 1 <= count <= MAX_FOLD_COUNT
+        )
+        lines = values["lines_mm"]
+        return {
+            "type": fold_type if isinstance(fold_type, str) else "unknown",
+            "count": count if isinstance(count, int) else 0,
+            "confirmed": drawable,
+            "draw": drawable,
+            "axis": values["axis"] if values["axis"] in {"width", "height"} else None,
+            "lines_mm": [float(item) for item in lines] if lines else None,
+            "back_mirrored": bool(values["back_mirrored"]),
+        }
 
-    @classmethod
-    def _fold_overlays_for_files(cls, order: OrderCheck) -> dict[Path, dict[str, object]]:
-        overlay = cls._fold_overlay(order)
-        return {item.path: overlay for item in order.files} if overlay else {}
-
-    @classmethod
-    def _fold_overlay_for_pdf(cls, order: OrderCheck) -> dict[str, object] | None:
-        overlay = cls._fold_overlay(order)
-        if overlay is None:
-            return None
+    @staticmethod
+    def _order_trim_mm(order: OrderCheck) -> list[float] | None:
+        """Finished format of the order (face file name), for production pages."""
         ordered = sorted(
             order.files,
             key=lambda item: 0 if item.parsed and item.parsed.side == "face" else 1,
         )
-        if ordered and ordered[0].parsed:
-            overlay["span_mm"] = ordered[0].parsed.width_mm
+        for item in ordered:
+            if item.parsed and item.parsed.width_mm and item.parsed.height_mm:
+                return [float(item.parsed.width_mm), float(item.parsed.height_mm)]
+        return None
+
+    @classmethod
+    def _fold_overlays_for_files(
+        cls, order: OrderCheck, override: Mapping[str, Any] | None = None
+    ) -> dict[Path, dict[str, object]]:
+        overlay = cls._fold_overlay(order, override)
+        if overlay is None:
+            return {}
+        result: dict[Path, dict[str, object]] = {}
+        for item in order.files:
+            per_file = dict(overlay)
+            if item.parsed and item.parsed.width_mm and item.parsed.height_mm:
+                per_file["trim_mm"] = [float(item.parsed.width_mm), float(item.parsed.height_mm)]
+            result[item.path] = per_file
+        return result
+
+    @classmethod
+    def _fold_overlay_for_pdf(
+        cls, order: OrderCheck, override: Mapping[str, Any] | None = None
+    ) -> dict[str, object] | None:
+        overlay = cls._fold_overlay(order, override)
+        if overlay is None:
+            return None
+        trim = cls._order_trim_mm(order)
+        if trim is not None:
+            overlay["trim_mm"] = trim
+        if len(order.files) == 1 and order.files[0].page_count == 2:
+            # One two-page PDF: page 1 is the face and page 2 the back, as in
+            # ``_production_page_names``.
+            overlay["page_sides"] = {1: "face", 2: "back"}
+            return overlay
+        ordered = sorted(
+            order.files,
+            key=lambda item: 0 if item.parsed and item.parsed.side == "face" else 1,
+        )
         overlay["page_sides"] = {
             index: (item.parsed.side if item.parsed else "face")
             for index, item in enumerate(ordered, start=1)

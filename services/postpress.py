@@ -12,6 +12,7 @@ _FOLD_PATTERNS = (
     ("c-fold", (r"\bнамотк", r"\bnamotka\b", r"\bc[ -]?fold\b")),
     ("z-fold", (r"\bгармошк", r"\bgarmoshka\b", r"\bz[ -]?fold\b")),
 )
+_GATE_FOLD_PATTERNS = (r"\bокн[оа]", r"\bokno\b", r"\bgate[ -]?fold\b")
 _COUNT_PATTERN = re.compile(
     r"(?:(?:сгиб|биг|фальц)\w*\s*[:—-]?\s*|\bfold\s*)(\d+)", re.I
 )
@@ -182,6 +183,21 @@ def _normalize_fold(raw: str) -> dict[str, Any]:
     count_match = _COUNT_PATTERN.search(normalized)
     count = int(count_match.group(1)) if count_match else None
     operation = "Биг" if "биг" in normalized else "Сгиб"
+    # «Окно» ищется только в частях о сгибе: слово встречается и в других
+    # операциях (вырубка окна и т. п.).
+    fold_text = ";".join(
+        part for part in normalized.split(";") if _FOLD_PART.search(part)
+    )
+    if any(re.search(pattern, fold_text, re.I) for pattern in _GATE_FOLD_PATTERNS):
+        return {
+            "raw": raw,
+            "fold": {
+                "type": "gate-fold",
+                "count": 2,
+                "operation": operation,
+                "needs_confirmation": False,
+            },
+        }
     for fold_type, patterns in _FOLD_PATTERNS:
         if any(re.search(pattern, normalized, re.I) for pattern in patterns):
             return {
@@ -203,6 +219,24 @@ def _normalize_fold(raw: str) -> dict[str, Any]:
                 "count": 1,
                 "operation": operation,
                 "label": f"{operation}: 1",
+                "needs_confirmation": False,
+            },
+        }
+    # Только биговка без «Сгиб» и без типа (``биговка : 3;``): N равных линий.
+    if (
+        count is not None
+        and count >= 2
+        and "биг" in normalized
+        and "сгиб" not in normalized
+        and "фальц" not in normalized
+    ):
+        return {
+            "raw": raw,
+            "fold": {
+                "type": "crease",
+                "count": count,
+                "operation": operation,
+                "label": f"{operation}: {count}",
                 "needs_confirmation": False,
             },
         }

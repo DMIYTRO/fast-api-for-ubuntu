@@ -2322,6 +2322,7 @@ class BatchProcessor:
         if overlay is None:
             return None
         resolved = dict(overlay)
+        resolved.pop("span_mm", None)
         page_sides = resolved.pop("page_sides", None)
         if isinstance(page_sides, Mapping):
             side = page_sides.get(page_number, page_sides.get(str(page_number)))
@@ -2337,12 +2338,15 @@ class BatchProcessor:
         resolved = BatchProcessor._overlay_for_page(overlay, 1)
         if resolved is None:
             return None
+        # The axis stays automatic unless the caller set it; the trim is the
+        # finished format from the file name (any orientation: the renderer
+        # picks the one closest to the picture).  ``span_mm`` is obsolete.
+        resolved.pop("span_mm", None)
         if file_check.parsed:
             resolved.setdefault("side", file_check.parsed.side or "face")
-            span = (
-                file_check.parsed.width_mm
-                if resolved.get("axis", "width") == "width"
-                else file_check.parsed.height_mm
-            )
-            resolved.setdefault("span_mm", span)
+            if file_check.parsed.width_mm and file_check.parsed.height_mm:
+                resolved.setdefault(
+                    "trim_mm",
+                    [float(file_check.parsed.width_mm), float(file_check.parsed.height_mm)],
+                )
         return resolved
