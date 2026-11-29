@@ -65,6 +65,7 @@ ISSUE_POLICY_FIELDS = (
     "policy_demoted",
     "policy_original_severity",
     "policy_unclassified",
+    "resolution_relief",
 )
 CHECK_POLICY_FIELDS = ("check_policy", "verdict_before_policy", "counts_before_policy")
 

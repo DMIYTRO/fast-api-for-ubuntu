@@ -261,8 +261,8 @@ class PdfScaledFixTests(HttpSourceFixCase):
         fix = face["callas_source_fix"]
         self.assertIs(fix["bleed_only"], False)
         self.assertTrue(fix["bleed_only_reasons"])
-        # Всё по исправленному PDF: полосы вылета 12.7 dpi снова ошибка, с пояснением.
-        self.assertTrue(any("effective DPI 12.7" in message for message in face["errors"]), face["errors"])
+        # Всё по исправленному PDF; полосы вылета 1 px — «лесенки», dpi не проверяется.
+        self.assertFalse(any("effective DPI" in message for message in face["errors"]), face["errors"])
         self.assertTrue(any(
             message.startswith("Исправление Callas изменило не только поля вылета")
             for message in face["warnings"]

@@ -7,6 +7,7 @@ can later compare with the order rules.
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,6 +52,18 @@ class PdfImageInfo:
     yres: int | None
     effective_dpi_x: float | None
     effective_dpi_y: float | None
+    # Матрица изображения (a, b, c, d, e, f) из MuPDF; по ней считается разрешение.
+    transform: tuple[float, float, float, float, float, float] | None = None
+    # Градиентная «лесенка» (CorelDRAW X7 пишет градиент inline-картинкой 256×1): по одной
+    # из осей один-два пикселя, разрешение не определено — в проверке DPI не участвует.
+    is_gradient_ramp: bool = False
+    # Рамка изображения пересекает страницу с положительной площадью.
+    visible: bool = True
+
+    @property
+    def counts_for_resolution(self) -> bool:
+        """Участвует ли изображение в проверке разрешения (не градиент и видно на странице)."""
+        return self.visible and not self.is_gradient_ramp
 
 
 @dataclass(frozen=True)
@@ -102,12 +115,50 @@ def _effective_dpi(pixels: int, extent_pt: float) -> float | None:
     return pixels * POINTS_PER_INCH / extent_pt
 
 
-def _image_info(page_number: int, raw: dict[str, Any]) -> PdfImageInfo:
+RAMP_MAX_PIXELS = 2
+_MIN_AXIS_PT = 1e-6
+
+
+def _matrix_dpi(
+    width: int, height: int, transform: Any
+) -> tuple[float, float] | None:
+    """dpi по осям изображения из его матрицы: ``px * 72 / длина образа оси``.
+
+    В отличие от рамки (bbox) верно для повёрнутых и скошенных изображений: у картинки
+    2481×3508 px, повёрнутой на 90° при 300 ppi, рамка даёт 212, матрица — 300.
+    """
+    try:
+        a, b, c, d = (float(transform[i]) for i in range(4))
+    except (TypeError, ValueError, IndexError):
+        return None
+    horizontal = math.hypot(a, b)
+    vertical = math.hypot(c, d)
+    if width <= 0 or height <= 0 or horizontal <= _MIN_AXIS_PT or vertical <= _MIN_AXIS_PT:
+        return None
+    return width * POINTS_PER_INCH / horizontal, height * POINTS_PER_INCH / vertical
+
+
+def _image_info(
+    page_number: int, raw: dict[str, Any], page_rect: tuple[float, float, float, float] | None = None
+) -> PdfImageInfo:
     bbox = tuple(float(value) for value in raw["bbox"])
     bbox_width = bbox[2] - bbox[0]
     bbox_height = bbox[3] - bbox[1]
     width = int(raw.get("width", 0))
     height = int(raw.get("height", 0))
+    matrix = _matrix_dpi(width, height, raw.get("transform"))
+    if matrix is not None:
+        dpi_x, dpi_y = matrix
+        transform = tuple(float(raw["transform"][i]) for i in range(6))
+    else:
+        dpi_x, dpi_y = _effective_dpi(width, bbox_width), _effective_dpi(height, bbox_height)
+        transform = None
+    visible = True
+    if page_rect is not None:
+        visible = (
+            min(bbox[2], page_rect[2]) - max(bbox[0], page_rect[0]) > 0
+            and min(bbox[3], page_rect[3]) - max(bbox[1], page_rect[1]) > 0
+        )
     return PdfImageInfo(
         page_number=page_number,
         width_px=width,
@@ -120,8 +171,11 @@ def _image_info(page_number: int, raw: dict[str, Any]) -> PdfImageInfo:
         has_mask=bool(raw.get("has-mask", False)),
         xres=raw.get("xres"),
         yres=raw.get("yres"),
-        effective_dpi_x=_effective_dpi(width, bbox_width),
-        effective_dpi_y=_effective_dpi(height, bbox_height),
+        effective_dpi_x=dpi_x,
+        effective_dpi_y=dpi_y,
+        transform=transform,
+        is_gradient_ramp=0 < min(width, height) <= RAMP_MAX_PIXELS,
+        visible=visible,
     )
 
 
@@ -170,7 +224,7 @@ def _hidden_margins(page: pymupdf.Page) -> tuple[tuple[float, float], ...]:
 def _inspect_page(page: pymupdf.Page, page_number: int) -> PdfPageInfo:
     mediabox = _rect_tuple(page.mediabox)
     images = tuple(
-        _image_info(page_number, raw)
+        _image_info(page_number, raw, (0.0, 0.0, float(page.rect.width), float(page.rect.height)))
         for raw in displayed_images(page)
     )
     return PdfPageInfo(

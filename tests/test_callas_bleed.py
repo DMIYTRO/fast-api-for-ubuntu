@@ -359,9 +359,10 @@ def test_bleed_strips_of_a_bleed_only_fix_raise_no_dpi_error(tmp_path):
     assert replacement.dpi == pytest.approx(300, abs=1)  # содержимое — исходник
     assert replacement.input_path == fixed and replacement.path == item.path
 
-    # Прежнее поведение (не «только вылеты»): полосы 12.7 dpi — ошибка.
+    # Полосы 1×40 px — «лесенки» (одна ось в 1 px): разрешения у них нет, как и у градиентов
+    # CorelDRAW, поэтому даже не «только вылеты» ошибки dpi они не дают (раньше: 12.7 dpi).
     everything = batch.reinspect_pdf_file(item, fixed, fix={"bleed_only": False})
-    assert dpi_errors(everything) and "effective DPI 12.7" in dpi_errors(everything)[0]
+    assert dpi_errors(everything) == []
 
 
 def test_low_resolution_client_artwork_still_fails_after_a_bleed_only_fix(tmp_path):
@@ -388,7 +389,8 @@ def test_reinspection_reads_bleed_only_from_the_fix_state(tmp_path):
         "status": "accepted", "source": {"name": item.path.name},
         "summary": {"bleed_only": False},
     }), encoding="utf-8")
-    assert dpi_errors(batch.reinspect_pdf_file(item, accepted))
+    # Полосы вылета 1×40 px — «лесенки», dpi не проверяется (см. test_pdf_image_resolution).
+    assert dpi_errors(batch.reinspect_pdf_file(item, accepted)) == []
 
 
 def test_mark_applied_explains_the_verdict():

@@ -26,6 +26,7 @@ from services.pitstop.baseline import (
     merge_source_checks,
 )
 from services.check_policy import PolicySettings, apply_check_policy, resolve_order_policy
+from services.resolution_relief import relief_for_pdf
 from services.domain import OrderStatus
 from services.callas_fix import source_signature_matches
 from services.callas_source_fix import STALE_SOURCE_WARNING, mark_applied
@@ -272,7 +273,10 @@ class BatchProcessorAdapter:
         self._apply_source_fix_baseline(order, result)
         if result.pitstop:
             policy = self._assign_check_policy(order)
-            result.pitstop = apply_check_policy(result.pitstop, policy["key"])
+            relief = None
+            if result.pdf_path is not None:
+                relief = relief_for_pdf(result.pdf_path, get_profile(self.options.direction).min_dpi)
+            result.pitstop = apply_check_policy(result.pitstop, policy["key"], relief)
 
     def set_order_info_listener(self, listener: Callable[[], None] | None) -> None:
         """Register a callback for the moment the Sborka orderinfo answer arrives."""

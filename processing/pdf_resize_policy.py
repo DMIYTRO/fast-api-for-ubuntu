@@ -131,6 +131,7 @@ def page_min_dpi(images: Iterable[Any]) -> float:
     values = [
         float(dpi)
         for image in images
+        if getattr(image, "counts_for_resolution", True)
         for dpi in (getattr(image, "effective_dpi_x", None), getattr(image, "effective_dpi_y", None))
         if dpi
     ]

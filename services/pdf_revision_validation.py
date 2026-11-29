@@ -28,7 +28,7 @@ def validate_pdf_revision(path: Path, order: dict[str, Any], direction: str) -> 
             if not any(all(abs(a - b) <= profile.size_tolerance_mm for a, b in zip(actual, target)) for target in (expected, expected[::-1])):
                 errors.append(f"PDF страница {page.page_number} имеет размер {actual[0]:.1f}x{actual[1]:.1f} мм; ожидается {expected[0]:.1f}x{expected[1]:.1f} мм")
         for image in page.images:
-            dpi = [value for value in (image.effective_dpi_x, image.effective_dpi_y) if value is not None]
+            dpi = [value for value in (image.effective_dpi_x, image.effective_dpi_y) if value is not None and getattr(image, "counts_for_resolution", True)]
             if dpi and min(dpi) + 1e-6 < profile.min_dpi:
                 errors.append(f"PDF страница {page.page_number}: effective DPI {min(dpi):.1f}; требуется не менее {profile.min_dpi:.0f}")
             if "RGB" in (image.colorspace_name or "") and "ICCBased" not in (image.colorspace_name or ""):
