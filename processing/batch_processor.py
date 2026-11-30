@@ -439,8 +439,9 @@ class BatchProcessor:
         self._troubles_extras_lock = threading.Lock()
         self._troubles_extras_claimed: set[Path] = set()
         # Optional hook called with the sorted order ids once filenames are
-        # parsed and grouped, before the slow per-order inspection starts.
-        self.on_orders_grouped: Callable[[list[str]], None] | None = None
+        # parsed and grouped, before the slow per-order inspection starts;
+        # ``file_names`` maps each order id to its source file names.
+        self.on_orders_grouped: Callable[..., None] | None = None
         # Optional hook: order ids -> {order_id: info} of orders cancelled in Sborka.
         # Called once after grouping; such orders are yielded first, uninspected.
         self.cancelled_orders: Callable[[list[str]], Mapping[str, Mapping[str, object]]] | None = None
@@ -565,7 +566,10 @@ class BatchProcessor:
         self.scanned_order_count = len(sorted_groups)
         if self.on_orders_grouped is not None:
             try:
-                self.on_orders_grouped(list(dict.fromkeys(oid for (_c, oid), _f in sorted_groups)))
+                file_names: dict[str, list[str]] = {}
+                for (_c, oid), files in sorted_groups:
+                    file_names.setdefault(oid, []).extend(item.path.name for item in files)
+                self.on_orders_grouped(list(file_names), file_names=file_names)
             except Exception:
                 logger.exception("orders_grouped hook failed")
 
@@ -857,6 +861,7 @@ class BatchProcessor:
             stretch_auto_pct=self.profile.pdf_stretch_auto_pct,
             stretch_confirm_pct=self.profile.pdf_stretch_confirm_pct,
             shrink_auto_mm=self.profile.shrink_auto_mm,
+            shrink_confirm_pct=self.profile.shrink_confirm_pct,
         )
         return {
             page.page_number: plan_pdf_page_resize(
@@ -1039,6 +1044,7 @@ class BatchProcessor:
                     confirm_crop_mm=self.profile.confirm_crop_mm,
                     allow_rotation=False,
                     shrink_auto_mm=self.profile.shrink_auto_mm,
+                    shrink_confirm_pct=self.profile.shrink_confirm_pct,
                 )
                 for target in (expected, (expected[1], expected[0]))
             ]

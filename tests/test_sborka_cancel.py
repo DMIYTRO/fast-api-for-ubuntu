@@ -108,6 +108,47 @@ def test_active_orders_are_inspected_as_before(tmp_path, monkeypatch):
     assert inspected == [f"{ACTIVE}.pdf"]
 
 
+def test_cancelled_kit_suborder_is_found_via_guessed_main(tmp_path, monkeypatch):
+    """Подзаказ комплекта без главного в проверке (комплект 26296412, 30.11.2026).
+
+    Sborka отдаёт подзаказ только в sets_array главного, поэтому главный,
+    угаданный по имени файла, спрашивается в том же запросе orderinfo.
+    """
+    stem = "30_NP(K)_Bezlam_300_mel_(297x210)_4-0_L7_T1_(23041-26296419)_8-face"
+    (tmp_path / f"{stem}.tif").write_bytes(b"not a real tiff")
+    calls = []
+
+    def fetcher(ids):
+        calls.append(list(ids))
+        if "26296412" not in ids:
+            return []  # подзаказ отдельно Sborka не отдаёт
+        return [
+            {
+                "id": "26296412",
+                "status": "14",
+                "post_text": "Комплект : 13;",
+                "comment_client": "30.11.2026 10:39 отменен клиентом ",
+                "sets_array": [
+                    {"id": str(26296412 + n), "brochure": "26296412", "status": "14"}
+                    for n in range(1, 13)
+                ],
+            }
+        ]
+
+    inspected = []
+    monkeypatch.setattr(
+        BatchProcessor, "_inspect_raster_file", lambda self, check: inspected.append(check.path.name)
+    )
+
+    orders = list(_adapter(tmp_path, fetcher).iter_inspect_orders())
+
+    assert calls == [["26296419", "26296412"]]
+    assert [o.order_id for o in orders] == ["26296419"]
+    assert orders[0].sborka_cancelled == {"sborka_status": "14"}
+    assert inspected == []
+    assert orders[0].kit["main_id"] == "26296412"
+
+
 def test_failed_orderinfo_is_retried_once(tmp_path, monkeypatch):
     _write(tmp_path, CANCELLED)
     calls = []

@@ -37,7 +37,7 @@ from services.forced_print import (
     blocking_message,
 )
 from services.pdf_routing import CHECKED_FOLDER, FAILED_FOLDER, PRINT_FOLDER, completed_status, route_pdf
-from services.order_kits import kits_from_order_info
+from services.order_kits import candidate_main_ids, kits_from_order_info
 from services.customer_preview import (
     CustomerPreviewFetcher,
     derive_filename,
@@ -375,9 +375,26 @@ class BatchProcessorAdapter:
                 self._kits_by_id = kits_from_order_info(records)
             return self._order_info_by_id
 
-    def _start_order_info_fetch(self, order_ids: list[str]) -> None:
+    def _start_order_info_fetch(
+        self,
+        order_ids: list[str],
+        file_names: Mapping[str, Sequence[str]] | None = None,
+    ) -> None:
         if self.order_info_fetcher is None or self._order_info_future is not None:
             return
+        # Подзаказ комплекта Sborka отдельно не отдаёт (пустой ответ): его статус
+        # (отмена), постпечать и комментарий есть только в sets_array главного.
+        # Если главного нет в проверке, спросить в том же запросе предполагаемый
+        # главный по имени файла (…(клиент-заказ)_N → заказ − (N − 1)); неверная
+        # догадка безвредна — её sets_array не перечисляет заказ (комплект 26296412).
+        requested = list(dict.fromkeys(str(order_id) for order_id in order_ids))
+        known = set(requested)
+        for order_id, names in (file_names or {}).items():
+            order = {"order_id": order_id, "files": [{"name": name} for name in names]}
+            for candidate in sorted(candidate_main_ids(order) - known):
+                known.add(candidate)
+                requested.append(candidate)
+        order_ids = requested
         future: Future[list[dict[str, Any]]] = Future()
         self._order_info_future = future
         # Одна повторная попытка после паузы: ожидание рассчитано на обе.
