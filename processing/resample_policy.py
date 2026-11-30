@@ -5,6 +5,7 @@ from config.profiles import (
     DEFAULT_AUTO_CORRECT_MAX_MM,
     DEFAULT_CORRECTION_CONFIRM_MAX_MM,
     DEFAULT_SHRINK_AUTO_MAX_MM,
+    DEFAULT_SHRINK_CONFIRM_MAX_PCT,
 )
 
 
@@ -44,16 +45,19 @@ def shrink_verdict(
     effective_dpi: float,
     min_dpi: float,
     shrink_auto_mm: float | None,
+    shrink_confirm_pct: float | None = DEFAULT_SHRINK_CONFIRM_MAX_PCT,
 ) -> tuple[ResampleDecision, str] | None:
-    """Решение по автоматическому уменьшению (масштаб < 1) или ``None`` — правило не меняет план.
+    """Решение по уменьшению (масштаб < 1) или ``None`` — правило не меняет план.
 
     Уменьшение проходит само, если макет больше формата не более чем на
     ``shrink_auto_mm`` (по большей из сторон) или уменьшение поднимает низкое разрешение
     источника (< ``min_dpi``) до ``min_dpi`` — крупный файл с неверным DPI в метаданных.
-    Иначе — подтверждение оператора. У векторных страниц (DPI = inf) действует только
-    первое правило. ``shrink_auto_mm=None`` выключает правило.
+    Уменьшение больше ``shrink_confirm_pct`` процентов — отказ: это другой размер, а не
+    погрешность (A3 вместо A4, комплект 26296412). Иначе — подтверждение оператора.
+    У векторных страниц (DPI = inf) действуют только правила размера. ``None`` выключает
+    соответствующее правило.
     """
-    if shrink_auto_mm is None:
+    if shrink_auto_mm is None and shrink_confirm_pct is None:
         return None
     epsilon = 0.01
     if source_dpi + epsilon < min_dpi and effective_dpi + epsilon >= min_dpi:
@@ -61,6 +65,15 @@ def shrink_verdict(
             ResampleDecision.AUTO_CORRECT,
             f"уменьшение поднимает разрешение {source_dpi:.0f} → {effective_dpi:.0f} DPI",
         )
+    reduction_pct = (1.0 - max(target_mm[i] / actual_mm[i] for i in (0, 1))) * 100.0
+    if shrink_confirm_pct is not None and reduction_pct > shrink_confirm_pct + 1e-6:
+        return (
+            ResampleDecision.REJECT,
+            f"макет больше формата: уменьшение на {reduction_pct:.0f}% больше предела "
+            f"{shrink_confirm_pct:.0f}% — пришлите макет нужного размера",
+        )
+    if shrink_auto_mm is None:
+        return None
     excess = max(actual_mm[i] - target_mm[i] for i in (0, 1))
     if excess > shrink_auto_mm + epsilon:
         return (
@@ -81,14 +94,16 @@ def analyze_resample(
     confirm_crop_mm: float = DEFAULT_CORRECTION_CONFIRM_MAX_MM,
     allow_rotation: bool = True,
     shrink_auto_mm: float | None = DEFAULT_SHRINK_AUTO_MAX_MM,
+    shrink_confirm_pct: float | None = DEFAULT_SHRINK_CONFIRM_MAX_PCT,
 ) -> ResamplePlan:
     """Choose the least destructive cover/crop plan, optionally rotating by 90 degrees.
 
     A downscale (``scale < 1``) that the crop limits would auto-correct stays automatic
     only when the artwork exceeds the target by at most ``shrink_auto_mm`` on each side,
     or when the source resolution is below ``min_dpi`` and the shrink brings it up to
-    ``min_dpi`` (a large file with wrong DPI metadata). Otherwise it needs confirmation.
-    ``None`` disables this rule.
+    ``min_dpi`` (a large file with wrong DPI metadata). Otherwise it needs confirmation,
+    and a shrink by more than ``shrink_confirm_pct`` percent is rejected (another format,
+    not a deviation), even when the crop alone would only ask. ``None`` disables a rule.
     """
     candidates = []
     for rotation in ((0, 90) if allow_rotation else (0,)):
@@ -127,9 +142,17 @@ def analyze_resample(
             f"максимум коррекции {confirm_crop_mm:.1f} мм — пришлите макет нужного размера"
         )
 
-    if decision == ResampleDecision.AUTO_CORRECT and is_shrink(oriented, target_mm, metadata_tolerance_mm):
-        verdict = shrink_verdict(oriented, target_mm, min(dpi), min(effective), min_dpi, shrink_auto_mm)
-        if verdict is not None:
+    if (
+        decision in {ResampleDecision.AUTO_CORRECT, ResampleDecision.ASK_CONFIRMATION}
+        and is_shrink(oriented, target_mm, metadata_tolerance_mm)
+    ):
+        verdict = shrink_verdict(
+            oriented, target_mm, min(dpi), min(effective), min_dpi, shrink_auto_mm, shrink_confirm_pct
+        )
+        # Подтверждение по обрезке правило уменьшения только ужесточает (до отказа).
+        if verdict is not None and (
+            decision == ResampleDecision.AUTO_CORRECT or verdict[0] == ResampleDecision.REJECT
+        ):
             decision, reason = verdict
 
     if rotation and decision == ResampleDecision.ACCEPT:

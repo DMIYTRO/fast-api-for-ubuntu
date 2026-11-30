@@ -48,9 +48,21 @@ class ResampleValidationTests(unittest.TestCase):
         self.assertEqual(check.size_fix["method"], "shrink")
         self.assertTrue(check.size_fix["auto"])
 
-    def test_large_high_dpi_downsample_requires_confirmation(self):
-        # The same layout at 300 DPI: shrinking 214 mm is far above the 2 mm auto limit.
+    def test_large_high_dpi_downsample_is_a_size_error(self):
+        # The same layout at 300 DPI: twice the format (−50%) is another format, not a
+        # deviation, so it is a file error (diagnostic PDF), not a confirmation.
         check = self.make_check((428.0, 304.0), (5055, 3591))
+
+        self.processor._validate_file(check)
+
+        self.assertFalse(check.needs_resample)
+        self.assertEqual(check.resample_decision, "reject")
+        self.assertIsNone(check.size_fix)
+        self.assertTrue(any("больше предела 10%" in error for error in check.errors))
+
+    def test_moderate_high_dpi_downsample_requires_confirmation(self):
+        # 224x159 → 214x152: 10 mm over the format, a 4.5% shrink — operator decides.
+        check = self.make_check((224.0, 159.0), (2646, 1878))
 
         self.processor._validate_file(check)
 
@@ -62,11 +74,11 @@ class ResampleValidationTests(unittest.TestCase):
 
     def test_large_source_with_small_crop_requires_confirmation(self):
         self.processor.correction_policy = "ask"
-        # 960:560 does not match the required 94:54 layout. Fitting the width
+        # 96:56 does not match the required 94:54 layout. Fitting the width
         # proportionally would produce a height of about 54.83 mm.
         check = self.make_check(
-            (960.0, 560.0),
-            (11339, 6614),
+            (96.0, 56.0),
+            (1134, 661),
             product=(90.0, 50.0),
         )
 

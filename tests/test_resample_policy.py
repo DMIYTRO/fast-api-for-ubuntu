@@ -16,7 +16,7 @@ class ResamplePolicyTests(unittest.TestCase):
     def test_medium_crop_requires_confirmation_with_explicit_thresholds(self):
         plan = analyze_resample(
             (960.0, 560.0), (94.0, 54.0), (300.0, 300.0),
-            auto_crop_mm=0.5, confirm_crop_mm=2.0,
+            auto_crop_mm=0.5, confirm_crop_mm=2.0, shrink_confirm_pct=None,
         )
         self.assertEqual(plan.decision, ResampleDecision.ASK_CONFIRMATION)
 
@@ -26,10 +26,17 @@ class ResamplePolicyTests(unittest.TestCase):
         self.assertEqual(plan.decision, ResampleDecision.AUTO_CORRECT)
         self.assertLessEqual(max(plan.crop_mm), 4.0)
 
-    def test_large_high_dpi_downscale_needs_confirmation(self):
-        plan = analyze_resample((960.0, 560.0), (94.0, 54.0), (300.0, 300.0))
+    def test_moderate_high_dpi_downscale_needs_confirmation(self):
+        # 100x58 → 94x54: 6 мм — больше авто 2 мм, но уменьшение 6% меньше предела 10%.
+        plan = analyze_resample((100.0, 58.0), (94.0, 54.0), (300.0, 300.0))
         self.assertEqual(plan.decision, ResampleDecision.ASK_CONFIRMATION)
         self.assertIn("предела авто 2.0 мм", plan.reason)
+
+    def test_large_high_dpi_downscale_is_rejected(self):
+        # В 10 раз больше формата при 300 DPI — другой формат, а не погрешность.
+        plan = analyze_resample((960.0, 560.0), (94.0, 54.0), (300.0, 300.0))
+        self.assertEqual(plan.decision, ResampleDecision.REJECT)
+        self.assertIn("больше предела 10%", plan.reason)
 
     def test_bad_orientation_and_proportions_are_rejected(self):
         plan = analyze_resample((202.0, 214.0), (214.0, 152.0), (300.0, 300.0))
