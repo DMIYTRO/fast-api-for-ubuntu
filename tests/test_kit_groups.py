@@ -15,6 +15,8 @@ from services.kit_groups import (
     build_kit_groups,
     filter_members,
     kit_members,
+    kit_return_suggestions,
+    return_head,
     order_format,
     page_slice,
     sorted_active_members,
@@ -107,6 +109,40 @@ class PureTests(unittest.TestCase):
         page, total, pages = page_slice(rows, page=2, page_size=3)
         self.assertEqual(([row["order_id"] for row in page], total, pages), (["100"], 4, 2))
         self.assertIsNone(kit_members(orders, KITS, "200"))
+
+    def test_kit_return_suggestions_merge_members(self):
+        size = {"text": "Розмір макета з урахуванням доливок повинен бути 104х74мм", "category": "Общие",
+                "signal": "size_exact_catalogue", "confidence": "high", "preselect": True}
+        dpi = {"text": "Низьке розширення", "category": "Общие", "signal": "low_dpi",
+               "confidence": "medium", "preselect": False}
+        orders = [
+            {**summary("101", "error"), "return_suggestions": [{**dpi, "evidence": "a.pdf: 150 dpi"}, {**size, "evidence": "b.pdf: 109x152"}]},
+            {**summary("100", "passed"), "return_suggestions": [{**size, "evidence": "c.pdf"}]},
+            {**summary("102", "returned_for_rework"), "return_suggestions": [{**dpi, "text": "Ушедший"}]},
+            summary("200", "warning"),
+        ]
+        merged = kit_return_suggestions(orders[:3], KITS)
+        self.assertEqual([item["text"] for item in merged], [size["text"], dpi["text"]])
+        self.assertEqual(merged[0]["order_ids"], ["100", "101"])
+        self.assertEqual(merged[0]["evidence"], "№ 100: c.pdf")
+        # Зелёный главный не отмечает сам, красный 101 — отмечает.
+        self.assertTrue(merged[0]["preselect"])
+        self.assertFalse(merged[1]["preselect"])
+        self.assertEqual(merged[1]["order_ids"], ["101"])
+
+        green_only = kit_return_suggestions([orders[1], summary("101", "passed")], KITS)
+        self.assertFalse(green_only[0]["preselect"])
+
+        result = build_kit_groups(orders, KITS)["kits"][0]
+        self.assertEqual(result["main_id"], "100")
+        self.assertEqual(result["return_head_id"], "36056:100")
+        self.assertEqual([item["text"] for item in result["return_suggestions"]], [size["text"], dpi["text"]])
+
+    def test_return_head_without_active_main(self):
+        orders = [summary("100", "returned_for_rework"), summary("102", "error"), summary("101", "warning")]
+        self.assertEqual(return_head("100", orders, KITS)["order_id"], "101")
+        self.assertEqual(return_head("100", [summary("102", "error"), summary("100", "error")], KITS)["order_id"], "100")
+        self.assertIsNone(return_head("100", [summary("100", "accepted_for_print")], KITS))
 
     def test_helpers(self):
         self.assertEqual(status_bucket("failed"), "error")
@@ -213,6 +249,10 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual([item["order_id"] for item in only["items"]], ["1002"])
 
         self.assertNotIn("review", summaries[0])
+        stored = repository.get_run(run_id)["orders"]
+        by_id = {str(order["order_id"]): order for order in stored.values()}
+        for item in summaries:
+            self.assertEqual(item["return_suggestions"], by_id[item["order_id"]].get("return_suggestions") or [])
 
     def test_in_memory_summaries_and_exclude(self):
         repository = InMemoryRunRepository()

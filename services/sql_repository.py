@@ -28,6 +28,7 @@ from server.models import (
 )
 from server.models import RunEvent as SqlRunEvent
 
+from .kit_groups import suggestions_of
 from .repository import (
     ENVELOPE_DEFER,
     ENVELOPE_FULL,
@@ -548,6 +549,7 @@ class SqlRunRepository:
                 "status": status,
                 "kit": dict(kit) if isinstance(kit, dict) else None,
                 "files": files,
+                "return_suggestions": suggestions_of(extra),
             })
         return result
 

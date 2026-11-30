@@ -164,7 +164,7 @@ async function copyComment() {
           <div class="return-body">
             <div class="return-choose">
               <div v-if="suggestions.length" class="return-suggestions">
-                <p class="return-suggestions-title">Предложено проверкой</p>
+                <p class="return-suggestions-title">{{ Array.isArray(order.kit_return_suggestions) ? "Предложено проверкой для всего комплекта" : "Предложено проверкой" }}</p>
                 <label v-for="item in suggestions" :key="item.text" class="return-option return-suggestion" :class="{ 'is-selected': selectedSet.has(item.text) }">
                   <input type="checkbox" :checked="selectedSet.has(item.text)" @change="toggle(item.text)">
                   <span>

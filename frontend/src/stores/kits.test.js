@@ -173,7 +173,7 @@ describe("kits store", () => {
     expect(result).toEqual({ total: 130, selected: 125, skipped: 5 });
     expect(checks.selected).toHaveLength(125);
     expect(checks.canPrint).toBe(true);
-    expect(checks.selectedKits).toEqual([{ main_id: MAIN, size: 130, selected: 125 }]);
+    expect(checks.selectedKits).toEqual([{ main_id: MAIN, size: 130, selected: 125, head_id: "1005", comment: "" }]);
   });
 
   it("returns the whole kit through checks.act with the main order first", async () => {
@@ -189,6 +189,41 @@ describe("kits store", () => {
     expect(reject.mock.calls.map(([body]) => body.order_ids[0])).toEqual(["36056:26234881", "36056:26234882", "36056:26234883", "36056:26234884"]);
     expect(reject.mock.calls[0][0].comment).toBe("Комментарий комплекта.");
     expect(checks.selected).toEqual([]);
+  });
+
+  it("gives the main order the kit's suggested return reasons, like a single order", async () => {
+    const size = { text: "Розмір макета з урахуванням доливок повинен бути 104х74мм", category: "Общие", confidence: "high", preselect: true, evidence: "№ 26234883: размер 109x152 мм", order_ids: ["26234883"] };
+    const maybe = { text: "Перевірте шрифти", category: "Общие", confidence: "medium", preselect: false, order_ids: ["26234882"] };
+    const { kits, checks } = await setupRun([summary({ return_suggestions: [size, maybe], return_head_id: `36056:${MAIN}` })]);
+    // Главный заказ зелёный и без своих подсказок; ошибка — у другого заказа комплекта.
+    fakeKitOrders(MEMBERS.map((item) => dto(item.order_id, {
+      status: item.status,
+      return_suggestions: item.order_id === "26234883" ? [{ ...size, order_ids: undefined }] : [],
+    })), MEMBERS);
+    vi.spyOn(api, "orders").mockResolvedValue({ items: [], total: 0 });
+    const reject = vi.spyOn(api, "prepareReject").mockImplementation(async ({ order_ids }) => [{ order_id: order_ids[0], aggregate_id: order_ids[0], status: "prepared" }]);
+
+    await kits.selectForAction(MAIN, "reject");
+    const main = checks.selectedOrders.find((order) => order.order_id === MAIN);
+    expect(main.kit_return_suggestions).toEqual([size, maybe]);
+    expect(checks.selectedOrders.filter((order) => order.kit_return_suggestions)).toHaveLength(1);
+    expect(checks.selectedKits).toEqual([{ main_id: MAIN, size: 5, selected: 4, head_id: MAIN, comment: `${size.text}.` }]);
+
+    await checks.act("reject", "");
+    const comments = Object.fromEntries(reject.mock.calls.map(([body]) => [body.order_ids[0], body.comment]));
+    expect(comments[`36056:${MAIN}`]).toBe(`${size.text}.`);
+    expect(comments["36056:26234883"]).toBe(`${size.text}.`);
+    expect(comments["36056:26234884"]).toBe("");
+  });
+
+  it("keeps the operator's own reasons for the main order over the kit suggestions", async () => {
+    const size = { text: "Розмір макета", category: "Общие", confidence: "high", preselect: true, order_ids: ["26234883"] };
+    const { kits, checks } = await setupRun([summary({ return_suggestions: [size], return_head_id: `36056:${MAIN}` })]);
+    fakeKitOrders(MEMBERS.map((item) => dto(item.order_id, { status: item.status })), MEMBERS);
+    await kits.selectForAction(MAIN, "reject");
+    const main = checks.selectedOrders.find((order) => order.order_id === MAIN);
+    checks.setReturnComment(main, "Свой текст.");
+    expect(checks.selectedKits[0].comment).toBe("Свой текст.");
   });
 
   it("refreshes summaries after order events (debounced)", async () => {

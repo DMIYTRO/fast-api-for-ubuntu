@@ -118,16 +118,22 @@ export const useChecksStore = defineStore("checks", {
       });
     },
     // Комплекты Sborka среди выбранных заказов: [{ main_id, size, selected }].
+    // head — заказ, который пойдёт в Sborka первым (как в act: rejectGroups), comment — его комментарий.
     selectedKits() {
       const kits = new Map();
       for (const order of this.selectedOrders) {
         const kit = order.kit;
         if (!kit?.main_id) continue;
-        const entry = kits.get(kit.main_id) || { main_id: kit.main_id, size: kit.size, selected: 0 };
+        const entry = kits.get(kit.main_id) || { main_id: kit.main_id, size: kit.size, selected: 0, head: null };
         entry.selected += 1;
+        if (!entry.head || (kit.position ?? 0) < (entry.head.kit?.position ?? 0)) entry.head = order;
         kits.set(kit.main_id, entry);
       }
-      return [...kits.values()];
+      return [...kits.values()].map(({ head, ...entry }) => ({
+        ...entry,
+        head_id: head ? String(head.order_id ?? head.id) : "",
+        comment: head ? this.returnCommentFor(head) : "",
+      }));
     },
     selectedOrders: (state) => state.selected.map((id) => state.selectedOrderSnapshots[id] || state.orders.find((order) => orderIdentity(order) === String(id) || String(order.order_id ?? order.id) === String(id))).filter(Boolean),
     // Комментарии возврата выбранных заказов, включая предложения проверки для
@@ -478,8 +484,10 @@ export const useChecksStore = defineStore("checks", {
     },
     returnCommentFor(order) {
       const id = orderIdentity(order);
-      return this.returnComments[id] ?? this.returnComments[String(order.order_id ?? order.id)] 
-        ?? defaultReturnComment(this.orders.find((value) => orderIdentity(value) === id) || order, id);
+      // Заказ из карточки комплекта (снимок с подсказками комплекта) важнее строки списка.
+      const source = Array.isArray(order?.kit_return_suggestions) ? order : this.orders.find((value) => orderIdentity(value) === id) || order;
+      return this.returnComments[id] ?? this.returnComments[String(order.order_id ?? order.id)]
+        ?? defaultReturnComment(source, id);
     },
     setReturnComment(order, comment) {
       const id = orderIdentity(order);
