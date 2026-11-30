@@ -36,6 +36,7 @@ from server.auth import AuthService, create_auth_router, require_session
 from server.callas_fix_routes import create_callas_fix_router
 from server.customer_preview_routes import create_customer_preview_router
 from server.fold_routes import create_fold_router
+from server.kit_routes import create_kit_router, resolve_kit_groups
 from server.lowres_preview_routes import create_lowres_preview_router
 from server.order_fetch_routes import create_order_fetch_router
 from server.database import Database, configure_database, get_db, upgrade_database
@@ -249,6 +250,8 @@ def _decorate_order(run: dict[str, Any], order: dict[str, Any]) -> dict[str, Any
     order_id = str(order.get("order_id") or order.get("id") or "")
     order_ref = _custom_preview_storage_id(run, order)
     _ensure_return_suggestions(order)
+    # Отметка «просмотрен» головной карточки комплекта (services/kit_groups.py).
+    order["review"] = order.get("review") or None
     order["html_url"] = f"/runs/{run_id}/report"
     order["json_url"] = f"/api/checks/{run_id}/export.json"
     if order.get("actions"):
@@ -1397,6 +1400,9 @@ def create_app(
     application.include_router(
         create_fold_router(protected=protected, resolve_order=_lowres_preview_order)
     )
+    application.include_router(
+        create_kit_router(protected=protected, decorate_orders=_orders_from_run)
+    )
     application.include_router(create_order_fetch_router(protected=protected))
 
     @application.get("/api/config", dependencies=[Depends(protected)])
@@ -1539,11 +1545,14 @@ def create_app(
         status: str | None = Query(default=None),
         search: str | None = Query(default=None, max_length=200),
         active_only: bool | None = Query(default=None),
+        exclude_kits: bool | None = Query(default=None),
     ) -> dict[str, Any]:
         coordinator_value = _get_coordinator(request)
         # Keep the original response contract for clients that do not opt in
         # to pagination. The dashboard always supplies pagination parameters.
-        if all(value is None for value in (page, page_size, status, search, active_only)):
+        if all(value is None for value in (
+            page, page_size, status, search, active_only, exclude_kits,
+        )):
             run = _get_run_or_404(coordinator_value, run_id)
             return {"items": _orders_from_run(run)}
         page = page or 1
@@ -1555,10 +1564,21 @@ def create_app(
             raise APIError(422, "invalid_page_size", "Размер страницы должен быть 10, 50 или 100.")
         if status not in {"all", "passed", "warning", "error", "waiting_confirmation"}:
             raise APIError(422, "invalid_order_filter", "Фильтр заказов не распознан.")
+        narrowing: dict[str, Any] = {}
+        if exclude_kits:
+            # Заказы карточек комплектов (server/kit_routes.py): не в items/total,
+            # counts — по всем заказам, как без параметра.
+            # Без Sborka: список обновляется во время проверки каждые ~0,6 с, а
+            # недоступная Sborka не должна задерживать его. Состав живых комплектов
+            # кэширует GET …/kit-groups; фронтенд дополнительно скрывает их заказы.
+            _orders, _kits, groups = resolve_kit_groups(
+                request, run_id, active_only=active_only, live=False
+            )
+            narrowing["exclude_ids"] = groups["grouped_order_ids"]
         try:
             result = coordinator_value.list_orders_page(
                 run_id, page=page, page_size=page_size, status=status,
-                search=search, active_only=active_only,
+                search=search, active_only=active_only, **narrowing,
             )
         except RunNotFoundError as exc:
             raise APIError(404, "run_not_found", "Запуск проверки не найден.") from exc

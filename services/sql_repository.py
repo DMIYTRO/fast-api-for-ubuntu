@@ -10,7 +10,7 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from sqlalchemy import exists, func, or_, select, update
+from sqlalchemy import exists, func, or_, select, tuple_, update
 from sqlalchemy.orm import Session, selectinload
 
 from config.check_policies import CHECK_POLICY_FIELDS, ISSUE_POLICY_FIELDS
@@ -368,7 +368,15 @@ class SqlRunRepository:
     def list_orders_page(
         self, run_id: str, *, page: int, page_size: int, status: str,
         search: str, active_only: bool = True,
+        exclude_ids: Iterable[str] | None = None,
+        only_ids: Iterable[str] | None = None,
     ) -> dict[str, Any] | None:
+        """One page of orders plus status ``counts``.
+
+        ``exclude_ids`` (aggregate ids, e.g. orders shown in kit cards) are left out of
+        ``items``/``total`` but still counted in ``counts``; ``only_ids`` restricts the
+        page to the given orders (``counts`` likewise unaffected).
+        """
         with self._session_factory() as session:
             run_record = session.get(CheckRun, run_id)
             if run_record is None:
@@ -408,7 +416,23 @@ class SqlRunRepository:
             filtered = list(base)
             if status != "all":
                 filtered.append(OrderResult.status.in_(aliases.get(status, (status,))))
-            total = counts.get(status, status_counts.get(status, 0))
+            identity = tuple_(func.coalesce(OrderResult.customer_id, ""), OrderResult.order_id)
+            narrowed = False
+            if exclude_ids is not None:
+                pairs = _identity_pairs(exclude_ids)
+                if pairs:
+                    filtered.append(identity.notin_(pairs))
+                    narrowed = True
+            if only_ids is not None:
+                pairs = _identity_pairs(only_ids)
+                filtered.append(identity.in_(pairs) if pairs else OrderResult.id.is_(None))
+                narrowed = True
+            if narrowed:
+                total = int(session.scalar(
+                    select(func.count(OrderResult.id)).where(*filtered)
+                ) or 0)
+            else:
+                total = counts.get(status, status_counts.get(status, 0))
             options = (
                 selectinload(OrderResult.files),
                 selectinload(OrderResult.actions),
@@ -443,6 +467,121 @@ class SqlRunRepository:
                 "total_pages": max(1, (total + page_size - 1) // page_size),
                 "counts": counts,
             }
+
+    def list_order_summaries(self, run_id: str) -> list[dict[str, Any]] | None:
+        """Light view of every order of a run (``services.kit_groups.order_summary``).
+
+        Reads only the order and file columns plus the envelope extras (``kit``,
+        ``review``, parsed file names); no PDF revisions, PitStop or actions.
+        """
+        with self._session_factory() as session:
+            options_json = session.scalar(
+                select(CheckRun.options_json).where(CheckRun.id == run_id)
+            )
+            if options_json is None and not session.scalar(
+                select(CheckRun.id).where(CheckRun.id == run_id)
+            ):
+                return None
+            envelope = _json_load(options_json, {})
+            metadata = (
+                envelope.get(_OPTIONS_MARKER)
+                if isinstance(envelope, dict) and "options" in envelope
+                else None
+            )
+            metadata = metadata if isinstance(metadata, dict) else {}
+            order_extras = metadata.get("order_extras") or {}
+            file_extras = metadata.get("file_extras") or {}
+            rows = session.execute(
+                select(
+                    OrderResult.id, OrderResult.order_id,
+                    OrderResult.customer_id, OrderResult.status,
+                )
+                .where(OrderResult.run_id == run_id)
+                .order_by(OrderResult.id)
+            ).all()
+            files_by_order: dict[int, list[tuple[int, str, str]]] = {}
+            for file_id, order_result_id, filename, source_path in session.execute(
+                select(
+                    FileResult.id, FileResult.order_result_id,
+                    FileResult.filename, FileResult.source_path,
+                )
+                .join(OrderResult, FileResult.order_result_id == OrderResult.id)
+                .where(OrderResult.run_id == run_id)
+                .order_by(FileResult.id)
+            ).all():
+                files_by_order.setdefault(order_result_id, []).append(
+                    (file_id, filename, source_path)
+                )
+        result: list[dict[str, Any]] = []
+        for record_id, order_id, customer_id, status in rows:
+            composite_key = f"{customer_id}:{order_id}" if customer_id else order_id
+            extra = order_extras.get(composite_key) or order_extras.get(order_id) or {}
+            extra_files = (
+                file_extras.get(composite_key) or file_extras.get(order_id) or {}
+            )
+            files = []
+            for index, (file_id, filename, source_path) in enumerate(
+                files_by_order.get(record_id, [])
+            ):
+                if isinstance(extra_files, dict):
+                    file_extra = extra_files.get(str(file_id)) or {}
+                elif index < len(extra_files):
+                    file_extra = extra_files[index] or {}
+                else:
+                    file_extra = {}
+                parsed = file_extra.get("parsed") if isinstance(file_extra, dict) else None
+                files.append({
+                    "name": filename,
+                    "path": source_path,
+                    "parsed": parsed if isinstance(parsed, dict) else None,
+                })
+            kit = extra.get("kit")
+            result.append({
+                "aggregate_id": str(
+                    extra.get("aggregate_id") or f"{customer_id or ''}:{order_id}"
+                ),
+                "order_id": str(order_id),
+                "customer_id": customer_id,
+                "status": status,
+                "kit": dict(kit) if isinstance(kit, dict) else None,
+                "review": extra.get("review") or None,
+                "files": files,
+            })
+        return result
+
+    def save_order_extras_with_events(
+        self,
+        run: dict[str, Any],
+        items: list[tuple[str, str, dict[str, Any]]],
+    ) -> list[RunEvent]:
+        """Persist envelope-only changes of several orders with one event each.
+
+        ``items`` is ``[(order_key, event_type, data), ...]``.  Only fields that live
+        in the run envelope (order extras such as ``review``) may have changed: the
+        order rows are not touched, the envelope is read and written once for the
+        whole list, so the cost grows with the number of changed orders only (plus
+        one blob rewrite, as for any operator action).
+        """
+        run_id = str(run["id"])
+        if not items:
+            return []
+        with self._session_factory() as session, session.begin():
+            record = session.get(CheckRun, run_id)
+            if record is None:
+                raise KeyError(run_id)
+            keys = list(dict.fromkeys(str(key) for key, _type, _data in items))
+            subset = {"orders": {key: run["orders"][key] for key in keys}}
+            file_ids = self._envelope_file_ids(session, run_id, subset, {})
+            envelope = _json_load(record.options_json, {})
+            for key in keys:
+                envelope = self._patched_envelope(
+                    envelope, run, key, run["orders"][key], file_ids.get(key, [])
+                )
+            record.options_json = _json_dump(envelope)
+            return [
+                self._add_event(session, run_id, event_type, data)
+                for _key, event_type, data in items
+            ]
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self._session_factory() as session:
@@ -1176,14 +1315,20 @@ class SqlRunRepository:
     @classmethod
     def _patched_envelope(
         cls,
-        options_json: str | None,
+        options_json: str | dict[str, Any] | None,
         run: dict[str, Any],
         storage_key: str,
         order: dict[str, Any],
         ordered_file_ids: list[int],
     ) -> dict[str, Any]:
-        """Replace one order's extras and the run extras in a stored blob."""
-        envelope = _json_load(options_json, {})
+        """Replace one order's extras and the run extras in a stored blob.
+
+        ``options_json`` may also be an already parsed envelope (several orders
+        patched in one pass).
+        """
+        envelope = (
+            options_json if isinstance(options_json, dict) else _json_load(options_json, {})
+        )
         metadata = (
             envelope.get(_OPTIONS_MARKER)
             if isinstance(envelope, dict) and "options" in envelope
@@ -1675,3 +1820,12 @@ def _json_load(value: str | None, default: Any) -> Any:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _identity_pairs(aggregate_ids: Iterable[str]) -> list[tuple[str, str]]:
+    """Aggregate ids (``customer:order``) → ``(customer_id, order_id)`` pairs."""
+    pairs = []
+    for value in aggregate_ids:
+        customer, separator, order = str(value).partition(":")
+        pairs.append((customer, order) if separator else ("", customer))
+    return list(dict.fromkeys(pairs))

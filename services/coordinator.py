@@ -13,7 +13,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterable, Protocol, Sequence
 from uuid import uuid4
 
 from processing.models import OrderCheck
@@ -30,6 +30,7 @@ from .customer_preview import public_customer_preview
 from .domain import OrderStatus, RunStatus, validate_operator_transition
 from .dto import order_check_to_dto
 from .issue_groups import attach_issue_groups
+from .kit_groups import summaries_from_run
 from .repository import (
     ENVELOPE_DEFER,
     ENVELOPE_FULL,
@@ -495,27 +496,54 @@ class RunCoordinator:
     def list_orders_page(
         self, run_id: str, *, page: int, page_size: int, status: str,
         search: str, active_only: bool = True,
+        exclude_ids: Iterable[str] | None = None,
+        only_ids: Iterable[str] | None = None,
     ) -> dict[str, Any]:
+        """A page of orders; ``exclude_ids``/``only_ids`` (aggregate ids) narrow
+        ``items``/``total`` but never ``counts``."""
+        narrowing: dict[str, Any] = {}
+        if exclude_ids is not None:
+            narrowing["exclude_ids"] = list(exclude_ids)
+        if only_ids is not None:
+            narrowing["only_ids"] = list(only_ids)
         with self._lock:
             context = self._contexts.get(run_id)
             if context is not None:
                 return _orders_page_from_run(
                     context.run, page=page, page_size=page_size, status=status,
-                    search=search, active_only=active_only,
+                    search=search, active_only=active_only, **narrowing,
                 )
         getter = getattr(self.repository, "list_orders_page", None)
         if getter:
             result = getter(
                 run_id, page=page, page_size=page_size, status=status,
-                search=search, active_only=active_only,
+                search=search, active_only=active_only, **narrowing,
             )
             if result is None:
                 raise RunNotFoundError(run_id)
             return result
         return _orders_page_from_run(
             self.get_run(run_id), page=page, page_size=page_size,
-            status=status, search=search, active_only=active_only,
+            status=status, search=search, active_only=active_only, **narrowing,
         )
+
+    def order_summaries(self, run_id: str) -> list[dict[str, Any]]:
+        """Light view of every order (``services.kit_groups.order_summary``).
+
+        Active runs answer from memory; stored runs use the repository's light read
+        when it has one, so no PDF revisions or PitStop rows are loaded.
+        """
+        with self._lock:
+            context = self._contexts.get(run_id)
+            if context is not None:
+                return summaries_from_run(context.run)
+        getter = getattr(self.repository, "list_order_summaries", None)
+        if getter:
+            result = getter(run_id)
+            if result is None:
+                raise RunNotFoundError(run_id)
+            return result
+        return summaries_from_run(self.get_run(run_id))
 
     def find_file_by_id(self, file_id: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         """Use the repository's stable file index when available."""
@@ -1013,6 +1041,91 @@ class RunCoordinator:
                 raise
             self._changed.notify_all()
             return deepcopy(run["orders"][stored_key])
+
+    def apply_review(
+        self,
+        run_id: str,
+        order_ids: Sequence[str],
+        *,
+        review: dict[str, Any] | None,
+    ) -> list[dict[str, Any]]:
+        """Отметить заказы просмотренными (``review`` — ``{by, at}``) или снять отметку.
+
+        ``order["review"]`` — обычный order extra конверта (``None`` — не просмотрен;
+        ключ остаётся, чтобы пересборка DTO живого заказа не вернула старую отметку,
+        см. ``_commit_order_locked``). Все заказы проверяются до записи (неизвестный —
+        ``RunNotFoundError``, ничего не меняется). Изменённые заказы сохраняются одним
+        проходом (``save_order_extras_with_events``: конверт читается и пишется один раз),
+        на каждый — событие ``order.review``
+        ``{run_id, aggregate_id, order_id, customer_id, reviewed, review}``; заказ, уже
+        бывший в нужном состоянии, не пишется и события не даёт.
+        Возвращает ``[{aggregate_id, reviewed}]`` для всех запрошенных заказов.
+        """
+        reviewed = review is not None
+        with self._lock:
+            run = self._load_run_locked(run_id)
+            keys: list[str] = []
+            for order_id in order_ids:
+                key = _stored_order_key(run, str(order_id))
+                if key is None or key not in run["orders"]:
+                    raise RunNotFoundError(f"{run_id}/{order_id}")
+                if key not in keys:
+                    keys.append(key)
+            result: list[dict[str, Any]] = []
+            changed: list[str] = []
+            previous: dict[str, dict[str, Any]] = {}
+            for key in keys:
+                order = run["orders"][key]
+                result.append({
+                    "aggregate_id": str(order.get("aggregate_id") or key),
+                    "reviewed": reviewed,
+                })
+                if bool(order.get("review")) == reviewed:
+                    continue
+                previous[key] = order
+                updated = dict(order)
+                updated["review"] = dict(review) if review else None
+                run["orders"][key] = updated
+                changed.append(key)
+            if not changed:
+                return result
+            items = [
+                (
+                    key,
+                    "order.review",
+                    {
+                        "run_id": run_id,
+                        "aggregate_id": str(run["orders"][key].get("aggregate_id") or key),
+                        "order_id": str(run["orders"][key].get("order_id") or key),
+                        "customer_id": run["orders"][key].get("customer_id"),
+                        "reviewed": reviewed,
+                        "review": deepcopy(review) if review else None,
+                    },
+                )
+                for key in changed
+            ]
+            try:
+                saver = getattr(self.repository, "save_order_extras_with_events", None)
+                if callable(saver):
+                    events = saver(run, items)
+                else:
+                    events = [
+                        self.repository.save_order_with_event(
+                            run, key, event_type, data, envelope=ENVELOPE_PATCH
+                        )
+                        for key, event_type, data in items
+                    ]
+            except Exception:
+                for key, order in previous.items():
+                    run["orders"][key] = order
+                raise
+            for event, (_key, _type, data) in zip(events, items):
+                self._log_event(event, data)
+            context = self._live_context(run)
+            if context is not None:
+                context.summary = _summary_copy(run)
+            self._changed.notify_all()
+            return result
 
     def restore_order_snapshot(
         self, run_id: str, order_id: str, snapshot: dict[str, Any]
@@ -1947,6 +2060,15 @@ class RunCoordinator:
             dto["customer_preview"] = public_customer_preview(
                 preview, run["id"], str(dto.get("aggregate_id") or key)
             )
+        if (
+            had_previous
+            and isinstance(previous, dict)
+            and "review" not in dto
+            and previous.get("review")
+        ):
+            # Отметка «просмотрен» (services/kit_groups.py) — extra оператора, его нет
+            # в OrderCheck: пересобранный DTO живого заказа её не теряет.
+            dto["review"] = previous["review"]
         orders[key] = dto
         if context is not None:
             if had_previous:
@@ -2110,6 +2232,8 @@ def _accepts_limit(method: Callable[..., Any]) -> bool:
 def _orders_page_from_run(
     run: dict[str, Any], *, page: int, page_size: int, status: str,
     search: str, active_only: bool = True,
+    exclude_ids: Iterable[str] | None = None,
+    only_ids: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """In-memory equivalent of ``SqlRunRepository.list_orders_page``.
 
@@ -2142,6 +2266,18 @@ def _orders_page_from_run(
         entries = [(key, order) for key, order in entries if order.get("status") in {"error", "failed", "technical_error"}]
     elif status != "all":
         entries = [(key, order) for key, order in entries if order.get("status") == status]
+    if exclude_ids is not None:
+        excluded = {str(value) for value in exclude_ids}
+        entries = [
+            (key, order) for key, order in entries
+            if str(order.get("aggregate_id") or key) not in excluded
+        ]
+    if only_ids is not None:
+        wanted = {str(value) for value in only_ids}
+        entries = [
+            (key, order) for key, order in entries
+            if str(order.get("aggregate_id") or key) in wanted
+        ]
     # Dict insertion order follows discovery order and keeps pagination
     # stable as new orders arrive during an active run.
     total = len(entries)
