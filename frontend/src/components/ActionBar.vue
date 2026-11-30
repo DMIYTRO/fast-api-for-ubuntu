@@ -26,6 +26,8 @@ function confirmForcedPrint() {
   mode.value = "";
   emit("action", "print", "", true);
 }
+// Карточка комплекта выбирает его заказы и открывает те же диалоги печати/возврата.
+defineExpose({ prepare });
 </script>
 <template>
   <Teleport to="body"><section v-if="count" class="action-bar" aria-live="polite">

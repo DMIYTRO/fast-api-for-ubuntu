@@ -50,6 +50,10 @@ export const api = {
   layeredTiffPreview: (url, method = "GET") => request(url, { method }),
   preparePrint: (body) => request("/api/orders/prepare-print", { method: "POST", body: JSON.stringify(body) }),
   runKits: (id) => request(`/api/checks/${encodeURIComponent(id)}/kits`),
+  // Головные карточки комплектов (server/kit_routes.py): сводки, страница заказов комплекта, отметка «просмотрен».
+  kitGroups: (id, params = { active_only: true }) => request(`/api/checks/${encodeURIComponent(id)}/kit-groups?${new URLSearchParams(params)}`),
+  kitOrders: (id, mainId, params = {}) => request(`/api/checks/${encodeURIComponent(id)}/kit-groups/${encodeURIComponent(mainId)}/orders?${new URLSearchParams(params)}`),
+  setReview: (id, orderIds, reviewed) => request(`/api/checks/${encodeURIComponent(id)}/review`, { method: "PUT", body: JSON.stringify({ order_ids: orderIds, reviewed }) }),
   prepareReject: (body) => request("/api/orders/prepare-reject", { method: "POST", body: JSON.stringify(body) }),
   callasPlans: () => request("/api/callas/plans"),
   startCallasFix: (runId, orderId, planKey, fileId = "") => request(`${callasFixBase(runId, orderId, fileId)}`, { method: "POST", body: JSON.stringify({ plan: planKey }) }),

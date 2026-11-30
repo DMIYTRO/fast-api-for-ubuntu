@@ -1,0 +1,274 @@
+"""Головная карточка комплекта: сводки комплектов запуска, сортировка и страница заказов.
+
+Комплект (``services/order_kits.py``) показывается одной карточкой, если в запуске есть
+не меньше двух его заказов. Здесь — чистые функции над «лёгкими» заказами
+(``order_summary``: aggregate_id, order_id, customer_id, status, kit, review, files) и
+составом комплектов ``KitResolver.for_run``; транспорт — ``server/kit_routes.py``.
+
+Отметка «просмотрен» — order extra ``review`` ``{"by", "at"}`` (``None`` — не просмотрен),
+ставится пакетом ``RunCoordinator.apply_review``.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable, Iterable, Mapping, Sequence
+
+#: Заказы, переданные оператором в печать/на доработку: не «активные».
+HANDED_OFF_STATUSES = frozenset({"accepted_for_print", "returned_for_rework"})
+ERROR_STATUSES = frozenset({"error", "failed", "technical_error"})
+PASSED_STATUSES = frozenset({"passed", "completed"})
+#: Ключи ``counts`` сводки комплекта.
+COUNT_KEYS = (
+    "error", "warning", "passed", "waiting_confirmation", "processing",
+    "cancelled", "accepted_for_print", "returned_for_rework",
+)
+KIT_PAGE_FILTERS = frozenset({"all", "error", "warning", "unreviewed"})
+REVIEW_MAX_IDS = 500
+
+
+def status_bucket(status: Any) -> str:
+    """Статус заказа → ключ ``counts`` (``error``/``passed``/… ; прочее — ``processing``)."""
+    value = str(status or "")
+    if value in ERROR_STATUSES:
+        return "error"
+    if value in PASSED_STATUSES:
+        return "passed"
+    if value in {"warning", "waiting_confirmation", "cancelled", *HANDED_OFF_STATUSES}:
+        return value
+    return "processing"
+
+
+#: Чем меньше — тем хуже (выше в списке).
+_BUCKET_RANK = {
+    "error": 0,
+    "waiting_confirmation": 1,
+    "warning": 2,
+    "processing": 3,
+    "passed": 4,
+    "cancelled": 5,
+    "returned_for_rework": 6,
+    "accepted_for_print": 7,
+}
+
+
+def member_rank(status: Any) -> int:
+    """Порядок строк комплекта: ошибки → ждут подтверждения → предупреждения → остальные."""
+    bucket = status_bucket(status)
+    if bucket == "error":
+        return 0
+    if bucket == "waiting_confirmation":
+        return 1
+    if bucket == "warning":
+        return 2
+    return 3
+
+
+def is_active(order: Mapping[str, Any]) -> bool:
+    return str(order.get("status") or "") not in HANDED_OFF_STATUSES
+
+
+def is_reviewed(order: Mapping[str, Any]) -> bool:
+    return bool(order.get("review"))
+
+
+def aggregate_id_of(key: Any, order: Mapping[str, Any]) -> str:
+    return str(order.get("aggregate_id") or key)
+
+
+def order_summary(key: Any, order: Mapping[str, Any]) -> dict[str, Any]:
+    """Лёгкий вид заказа для сводок (без PitStop, превью и прочего)."""
+    files = []
+    for item in order.get("files") or []:
+        parsed = item.get("parsed") if isinstance(item.get("parsed"), Mapping) else None
+        files.append({
+            "name": item.get("name"),
+            "path": item.get("path"),
+            "parsed": dict(parsed) if parsed else None,
+        })
+    return {
+        "aggregate_id": aggregate_id_of(key, order),
+        "order_id": str(order.get("order_id") or order.get("id") or ""),
+        "customer_id": order.get("customer_id"),
+        "status": order.get("status"),
+        "kit": dict(order["kit"]) if isinstance(order.get("kit"), Mapping) else None,
+        "review": order.get("review") or None,
+        "files": files,
+    }
+
+
+def summaries_from_run(run: Mapping[str, Any]) -> list[dict[str, Any]]:
+    orders = run.get("orders") or {}
+    entries = orders.items() if isinstance(orders, Mapping) else enumerate(orders)
+    return [order_summary(key, order) for key, order in entries]
+
+
+def _format_mm(value: Any) -> str | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number <= 0:
+        return None
+    return str(int(number)) if number.is_integer() else f"{number:g}"
+
+
+def order_format(order: Mapping[str, Any]) -> str | None:
+    """Формат из имени первого файла: «90x50»; ``None`` — неизвестен."""
+    for item in order.get("files") or []:
+        parsed = item.get("parsed") if isinstance(item, Mapping) else None
+        if not isinstance(parsed, Mapping):
+            continue
+        width, height = _format_mm(parsed.get("width_mm")), _format_mm(parsed.get("height_mm"))
+        if width and height:
+            return f"{width}x{height}"
+    return None
+
+
+def _position(order: Mapping[str, Any], kits: Mapping[str, Mapping[str, Any]]) -> int:
+    kit = kits.get(str(order.get("order_id") or ""))
+    try:
+        return int((kit or {}).get("position") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _members_by_kit(
+    orders: Iterable[Mapping[str, Any]], kits: Mapping[str, Mapping[str, Any]],
+) -> dict[str, list[Mapping[str, Any]]]:
+    grouped: dict[str, list[Mapping[str, Any]]] = {}
+    for order in orders:
+        kit = kits.get(str(order.get("order_id") or ""))
+        if not kit or not kit.get("main_id"):
+            continue
+        grouped.setdefault(str(kit["main_id"]), []).append(order)
+    return grouped
+
+
+def _kit_summary(
+    main_id: str, members: Sequence[Mapping[str, Any]], kits: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    ordered = sorted(members, key=lambda order: (_position(order, kits), str(order.get("order_id"))))
+    kit = next(
+        (kits[str(order.get("order_id"))] for order in ordered if str(order.get("order_id")) in kits),
+        {},
+    )
+    member_ids = [str(item) for item in kit.get("member_ids") or [main_id]]
+    present_ids = {str(order.get("order_id")) for order in members}
+    size = int(kit.get("size") or len(member_ids))
+    present = len(present_ids & set(member_ids)) if member_ids else len(present_ids)
+    counts = {key: 0 for key in COUNT_KEYS}
+    for order in members:
+        counts[status_bucket(order.get("status"))] += 1
+    active = [order for order in members if is_active(order)]
+    pool = active or members
+    worst = min((status_bucket(order.get("status")) for order in pool), key=_BUCKET_RANK.__getitem__)
+    main = next((order for order in ordered if str(order.get("order_id")) == main_id), None)
+    head = main or (ordered[0] if ordered else {})
+    return {
+        "main_id": main_id,
+        "size": size,
+        "present": present,
+        "incomplete": present < size,
+        "missing_ids": [item for item in member_ids if item not in present_ids],
+        "customer_id": head.get("customer_id"),
+        "format": next((value for value in map(order_format, ordered) if value), None),
+        "status": worst,
+        "counts": counts,
+        "active": len(active),
+        "reviewed": sum(1 for order in active if is_reviewed(order)),
+    }
+
+
+def build_kit_groups(
+    orders: Iterable[Mapping[str, Any]],
+    kits: Mapping[str, Mapping[str, Any]],
+    *,
+    active_only: bool = True,
+) -> dict[str, Any]:
+    """Сводки комплектов запуска и заказы, ушедшие в их карточки.
+
+    Группа — комплект, у которого в запуске ≥ 2 заказов; ``active_only`` убирает
+    комплекты без активных заказов. Порядок: с ошибками, с предупреждениями, по номеру.
+    """
+    result: list[dict[str, Any]] = []
+    grouped_ids: list[str] = []
+    for main_id, members in _members_by_kit(orders, kits).items():
+        if len(members) < 2:
+            continue
+        summary = _kit_summary(main_id, members, kits)
+        if active_only and not summary["active"]:
+            continue
+        result.append(summary)
+        grouped_ids.extend(str(order.get("aggregate_id")) for order in members)
+
+    def order_key(summary: dict[str, Any]) -> tuple[int, int, str]:
+        counts = summary["counts"]
+        rank = 0 if counts["error"] else 1 if counts["warning"] else 2
+        main = summary["main_id"]
+        return rank, 0 if main.isdigit() else 1, main.zfill(20)
+
+    result.sort(key=order_key)
+    return {"kits": result, "grouped_order_ids": grouped_ids}
+
+
+def kit_members(
+    orders: Iterable[Mapping[str, Any]],
+    kits: Mapping[str, Mapping[str, Any]],
+    main_id: str,
+) -> list[Mapping[str, Any]] | None:
+    """Все заказы комплекта ``main_id`` в запуске; ``None`` — комплекта нет (или 1 заказ)."""
+    members = _members_by_kit(orders, kits).get(str(main_id))
+    if not members or len(members) < 2:
+        return None
+    return members
+
+
+def sorted_active_members(
+    members: Iterable[Mapping[str, Any]], kits: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Лёгкие строки активных заказов комплекта в порядке показа."""
+    rows = [
+        {
+            "aggregate_id": str(order.get("aggregate_id")),
+            "order_id": str(order.get("order_id") or ""),
+            "position": _position(order, kits),
+            "status": order.get("status"),
+            "reviewed": is_reviewed(order),
+        }
+        for order in members
+        if is_active(order)
+    ]
+    rows.sort(key=lambda row: (member_rank(row["status"]), row["position"], row["order_id"]))
+    return rows
+
+
+def filter_members(rows: Sequence[Mapping[str, Any]], filter_name: str) -> list[Mapping[str, Any]]:
+    if filter_name == "error":
+        return [row for row in rows if status_bucket(row["status"]) == "error"]
+    if filter_name == "warning":
+        return [row for row in rows if status_bucket(row["status"]) == "warning"]
+    if filter_name == "unreviewed":
+        return [row for row in rows if not row["reviewed"]]
+    return list(rows)
+
+
+def page_slice(
+    rows: Sequence[Mapping[str, Any]], *, page: int, page_size: int,
+) -> tuple[list[Mapping[str, Any]], int, int]:
+    """(строки страницы, total, total_pages)."""
+    total = len(rows)
+    start = (page - 1) * page_size
+    return list(rows[start:start + page_size]), total, max(1, (total + page_size - 1) // page_size)
+
+
+def load_kit_groups(
+    summaries: Callable[[], list[dict[str, Any]]],
+    run_id: str,
+    resolve_kits: Callable[[Mapping[str, Any]], Mapping[str, Mapping[str, Any]]],
+    *,
+    active_only: bool = True,
+) -> tuple[list[dict[str, Any]], Mapping[str, Mapping[str, Any]], dict[str, Any]]:
+    """Лёгкие заказы запуска, состав комплектов и ``build_kit_groups`` за один проход."""
+    orders = summaries()
+    kits = resolve_kits({"id": run_id, "orders": orders})
+    return orders, kits, build_kit_groups(orders, kits, active_only=active_only)

@@ -4,6 +4,7 @@ import { connectRunEvents } from "../services/events.js";
 import { applyRunFileProgressEvent, createRunFileProgress } from "./runFileProgress.js";
 import { orderIdentity, sameOrderIdentity } from "./orderIdentity.js";
 import { clearReturnDraft, defaultReturnComment } from "./returnDrafts.js";
+import { useKitsStore } from "./kits.js";
 
 const list = (data) => Array.isArray(data) ? data : (data?.items || data?.orders || []);
 const running = (status) => ["queued", "running", "waiting_confirmation", "cancelling"].includes(status);
@@ -53,7 +54,7 @@ export const isOrderForcePrintable = (order) => {
   return needsForcedBuild(order) || pitstopFinishedForCurrentPdf(order);
 };
 export const isOrderSendable = (order) => isOrderPrintable(order) || isOrderForcePrintable(order);
-const decorateOrder = (order, runId) => {
+export const decorateOrder = (order, runId) => {
   if (!order) return order;
   const orderId = String(order.order_id ?? order.id ?? "");
   const fileOrderId = String(order.aggregate_id ?? (order.customer_id != null ? `${order.customer_id}:${orderId}` : orderId));
@@ -104,9 +105,13 @@ export const useChecksStore = defineStore("checks", {
   getters: {
     filteredOrders(state) {
       const query = state.search.trim().toLowerCase();
+      // Заказы карточек комплектов: сервер может не исключить их, пока состав комплекта
+      // ещё не узнан без Sborka (exclude_kits работает по кэшу).
+      const grouped = useKitsStore().groupedSet;
       return state.orders.filter((order) => {
         const status = order.status || "detected";
         if (terminalStatuses.includes(status)) return false;
+        if (order.aggregate_id != null && grouped.has(String(order.aggregate_id))) return false;
         const filterOk = matchesStatusFilter(order, state.filter);
         const text = [order.order_id, order.id, order.customer_id, ...(order.files || []).map((file) => file.filename)].join(" ").toLowerCase();
         return filterOk && (!query || text.includes(query));
@@ -173,6 +178,8 @@ export const useChecksStore = defineStore("checks", {
       const result = await api.orders(runId, {
         page, page_size: this.pageSize, status: this.filter,
         search: this.search.trim(), active_only: true,
+        // Заказы комплектов (≥ 2 в запуске) показываются головными карточками KitCard.
+        exclude_kits: true,
       });
       if (selectionSequence !== this.runSelectionSequence || requestSequence !== ordersRequestSequence || eventRevision !== orderEventRevision || String(this.activeRun?.id) !== String(runId)) return;
       const totalPages = result.total_pages || 1;
@@ -182,6 +189,7 @@ export const useChecksStore = defineStore("checks", {
       this._applyKits(runId);
       this.loadKits(runId).catch(() => {});
       this.pageInfo = { total: result.total || 0, total_pages: result.total_pages || 1, counts: result.counts || {} };
+      useKitsStore().ensureRun(runId);
       for (const order of this.orders) {
         const id = orderIdentity(order);
         if (this.selected.includes(id)) this.selectedOrderSnapshots[id] = order;
@@ -295,6 +303,7 @@ export const useChecksStore = defineStore("checks", {
       } catch { /* счётчики обновятся при следующей загрузке */ }
       if (selectionSequence === this.runSelectionSequence && String(this.activeRun?.id) === String(id)) {
         await this.loadOrders(this.page).catch(() => {});
+        useKitsStore().scheduleRefresh();
       }
     },
     // Заказ из ответа действия ({order: <DTO>}, например PUT/DELETE …/fold): заменить карточку без
@@ -303,6 +312,7 @@ export const useChecksStore = defineStore("checks", {
       if (!order || typeof order !== "object") return;
       const orderData = decorateOrder(order, this.activeRun?.id);
       orderEventRevision += 1;
+      useKitsStore().applyOrderUpdate(orderData);
       const index = this.orders.findIndex((item) => sameOrderIdentity(item, orderData));
       if (index >= 0) {
         const previous = this.orders[index];
@@ -326,6 +336,10 @@ export const useChecksStore = defineStore("checks", {
       this.events = this.events.slice(0, 100);
       if (event.run_id && this.activeRun && String(event.run_id) !== String(this.activeRun.id)) return;
       applyRunFileProgressEvent(this.fileProgress, event);
+      const kits = useKitsStore();
+      kits.onRunEvent(event);
+      // Отметка «просмотрен» не меняет заказ в общем списке.
+      if (event.type === "order.review") return;
       if (event.processed != null && event.total) this.activeRun.progress = Math.round(event.processed / event.total * 100);
       Object.assign(this.activeRun || {}, event.run || {});
       const orderData = event.order ? decorateOrder(event.order, this.activeRun?.id) : null;
@@ -357,7 +371,9 @@ export const useChecksStore = defineStore("checks", {
           const query = this.search.trim().toLowerCase();
           const text = [orderData.order_id, orderData.id, orderData.customer_id, ...(orderData.files || []).map((file) => file.filename)].join(" ").toLowerCase();
           const matchesPage = !terminal && matchesStatusFilter(orderData, this.filter) && (!query || text.includes(query));
-          if (matchesPage && this.page === 1) {
+          // Заказ комплекта живёт в карточке комплекта, а не в общем списке.
+          const inKit = orderData.aggregate_id != null && kits.groupedSet.has(String(orderData.aggregate_id));
+          if (matchesPage && this.page === 1 && !inKit) {
             // New SSE orders append in discovery order; unshift would replace
             // the first visible card on every completed order. The next API
             // refresh supplies the canonical page in the same stable order.
@@ -562,6 +578,7 @@ export const useChecksStore = defineStore("checks", {
       // Print/reject preparation changes order actions only. Keep the active
       // run object intact so its verification progress cannot jump or reset.
       await this.refreshOrders(run_id);
+      useKitsStore().scheduleRefresh(300);
       // Do not let a cached/stale orders response put a completed order back
       // into the active work queue.
       this._markOrdersTerminal(completedIds, terminalStatus);

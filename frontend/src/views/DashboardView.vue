@@ -1,9 +1,11 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { plural } from "../components/kitCard.js";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useAuthStore } from "../stores/auth.js";
 import { useChecksStore } from "../stores/checks.js";
 import { useOrderFetchStore } from "../stores/orderFetch.js";
+import { useKitsStore } from "../stores/kits.js";
 import { orderIdentity } from "../stores/orderIdentity.js";
 import AppHeader from "../components/AppHeader.vue";
 import StartCheckPanel from "../components/StartCheckPanel.vue";
@@ -12,14 +14,53 @@ import OrderFetch from "../components/OrderFetch.vue";
 import RunHistory from "../components/RunHistory.vue";
 import OrderFilters from "../components/OrderFilters.vue";
 import OrderCard from "../components/OrderCard.vue";
+import KitCard from "../components/KitCard.vue";
 import ActionBar from "../components/ActionBar.vue";
 import { actionToast } from "../components/actionResult.js";
 import { isFetchRunning, summarizeFetch } from "../services/orderFetch.js";
 
-const auth = useAuthStore(); const checks = useChecksStore(); const orderFetch = useOrderFetchStore(); const router = useRouter();
+const auth = useAuthStore(); const checks = useChecksStore(); const kits = useKitsStore(); const orderFetch = useOrderFetchStore(); const router = useRouter();
 const actionBusy = ref(false); const toast = ref("");
 const showBackToTop = ref(false);
 const checkPanel = ref(null);
+const actionBar = ref(null);
+// Печать комплекта с непросмотренными заказами: { mainId, selected, unreviewed, skipped }.
+const kitPrintConfirm = ref(null);
+// Карточки комплектов — над одиночными заказами, только на первой странице списка.
+const visibleKits = computed(() => (checks.page === 1 ? kits.visibleSummaries : []));
+function flash(message) {
+  toast.value = message;
+  window.setTimeout(() => toast.value = "", 5000);
+}
+// «В печать · N» / «Вернуть комплект»: выбрать активные заказы комплекта и открыть те же
+// диалоги ActionBar, что и для обычного выбора (подтверждения и правила не меняются).
+async function kitAction(action, mainId) {
+  actionBusy.value = true;
+  try {
+    const result = await kits.selectForAction(mainId, action);
+    if (!result.selected) {
+      flash(action === "print" ? "В комплекте нет заказов, готовых к печати." : "В комплекте нет активных заказов.");
+      return;
+    }
+    const view = kits.views[String(mainId)];
+    if (action === "print" && result.skipped && view) {
+      view.note = { kind: "bad", text: `Не уйдут в печать ${result.skipped}: ошибки, нужна коррекция или проверка не завершена — их можно вернуть или открыть полную карточку.` };
+    }
+    if (action === "print" && result.unreviewed) {
+      kitPrintConfirm.value = { mainId: String(mainId), ...result };
+      return;
+    }
+    actionBar.value?.prepare(action);
+  } catch (error) {
+    flash(error.message);
+  } finally {
+    actionBusy.value = false;
+  }
+}
+function confirmKitPrint() {
+  kitPrintConfirm.value = null;
+  actionBar.value?.prepare("print");
+}
 const fetchJobToCheck = ref(null);
 async function fetchOrders() {
   const job = await orderFetch.start();
@@ -97,10 +138,14 @@ onBeforeUnmount(() => {
       <ActiveRun :run="checks.activeRun" :events="checks.events" :connection="checks.connection" :file-progress="checks.fileProgress" @cancel="checks.cancel" />
       <RunHistory :runs="checks.runs" :active-id="checks.activeRun.id" @select="checks.selectRun" />
       <OrderFilters :model-value="checks.filter" :search="checks.search" :orders="checks.orders" :visible-orders="checks.filteredOrders" :selected="checks.selected" :counts="checks.pageInfo.counts" @toggle-all="checks.toggleAllFiltered()" @update:model-value="checks.setFilter" @update:search="checks.setSearch" />
+      <div v-if="kits.error && checks.page === 1" class="page-error" role="alert">Не удалось загрузить комплекты: {{ kits.error }} <button @click="kits.loadSummaries()">Повторить</button></div>
+      <section v-if="visibleKits.length" class="order-grid kit-grid" aria-label="Комплекты">
+        <KitCard v-for="summary in visibleKits" :key="summary.main_id" :summary="summary" :run-id="checks.activeRun.id" :reasons="checks.config?.return_reasons || []" @kit-action="kitAction" />
+      </section>
       <section v-if="checks.filteredOrders.length" class="order-grid">
         <OrderCard v-for="order in checks.filteredOrders" :key="orderIdentity(order)" :order="order" :run-id="checks.activeRun.id" :reasons="checks.config?.return_reasons || []" :selected="checks.selected.includes(orderIdentity(order))" :paid-design="checks.returnDesignEnabled(order)" :design-cost="checks.returnDesignCost(order)" @toggle="checks.toggle(order)" @decide="checks.decide(order, $event)" @return-comment="checks.setReturnComment(order, $event)" @return-design="checks.setReturnDesign(order, $event)" @return-cost="checks.setReturnDesignCost(order, $event)" @fix-applied="checks.refreshAfterFix()" @order-updated="checks.applyOrderUpdate($event)" />
       </section>
-      <section v-else class="empty-state surface"><div>⌁</div><h2>{{ checks.pageInfo.counts.all ? "Ничего не найдено" : "Заказы появятся здесь" }}</h2><p>{{ checks.pageInfo.counts.all ? "Измените фильтр или поисковый запрос." : "Первые карточки появятся ещё до завершения проверки." }}</p></section>
+      <section v-else-if="!visibleKits.length" class="empty-state surface"><div>⌁</div><h2>{{ checks.pageInfo.counts.all ? "Ничего не найдено" : "Заказы появятся здесь" }}</h2><p>{{ checks.pageInfo.counts.all ? "Измените фильтр или поисковый запрос." : "Первые карточки появятся ещё до завершения проверки." }}</p></section>
       <nav v-if="checks.pageInfo.total" class="orders-pagination" aria-label="Страницы заказов">
         <label>Карточек на странице
           <select :value="checks.pageSize" @change="checks.setPageSize(Number($event.target.value))">
@@ -119,7 +164,7 @@ onBeforeUnmount(() => {
     <div v-else class="loading-page"><span class="spinner"></span> Загружаем рабочий пульт…</div>
   </main>
   <StartCheckPanel ref="checkPanel" :open="checks.drawerOpen" :config="checks.config" :busy="checks.loading" @close="checks.drawerOpen = false" @start="checks.start" />
-  <ActionBar :kits="checks.selectedKits" :count="checks.selected.length" :selected-ids="checks.selected" :comments="checks.selectedReturnComments" :can-print="checks.canPrint" :needs-print-confirmation="checks.printNeedsConfirmation" :print-needs-build="checks.printNeedsBuild" :confirm-messages="checks.printConfirmMessages" :block-reason="checks.printBlockReason" :busy="actionBusy" :reasons="checks.config?.return_reasons || []" @clear="checks.clearSelection" @action="act" />
+  <ActionBar ref="actionBar" :kits="checks.selectedKits" :count="checks.selected.length" :selected-ids="checks.selected" :comments="checks.selectedReturnComments" :can-print="checks.canPrint" :needs-print-confirmation="checks.printNeedsConfirmation" :print-needs-build="checks.printNeedsBuild" :confirm-messages="checks.printConfirmMessages" :block-reason="checks.printBlockReason" :busy="actionBusy" :reasons="checks.config?.return_reasons || []" @clear="checks.clearSelection" @action="act" />
   <div v-if="checks.conflictPrompt" class="confirm-backdrop">
     <section class="confirm-card">
       <h3>Файл уже существует</h3>
@@ -130,6 +175,17 @@ onBeforeUnmount(() => {
         <button class="button secondary" :disabled="actionBusy" @click="checks.conflictPrompt = null">Отмена</button>
         <button class="button danger" :disabled="actionBusy" @click="resolveConflict('replace')">Заменить существующий</button>
         <button class="button primary" :disabled="actionBusy" @click="resolveConflict('rename')">Сохранить под новым именем</button>
+      </div>
+    </section>
+  </div>
+  <div v-if="kitPrintConfirm" class="confirm-backdrop">
+    <section class="confirm-card" role="dialog" aria-modal="true">
+      <h3>В печать: комплект № {{ kitPrintConfirm.mainId }}</h3>
+      <p>Будет отправлено <b>{{ kitPrintConfirm.selected }}</b> {{ plural(kitPrintConfirm.selected, "заказ", "заказа", "заказов") }}, из них не просмотрено оператором <b>{{ kitPrintConfirm.unreviewed }}</b>.</p>
+      <p v-if="kitPrintConfirm.skipped" class="muted">{{ kitPrintConfirm.skipped }} {{ plural(kitPrintConfirm.skipped, "заказ", "заказа", "заказов") }} с ошибками или без завершённой проверки не {{ plural(kitPrintConfirm.skipped, "уйдёт", "уйдут", "уйдут") }}.</p>
+      <div>
+        <button class="button secondary" @click="kitPrintConfirm = null; checks.clearSelection()">Отмена</button>
+        <button class="button success" @click="confirmKitPrint">Продолжить</button>
       </div>
     </section>
   </div>
