@@ -76,12 +76,36 @@ def test_low_dpi_source_not_rescued_is_still_rejected() -> None:
 
 
 def test_large_high_dpi_shrink_needs_confirmation_and_rule_can_be_disabled() -> None:
-    assert analyze_resample((188.0, 108.0), TARGET, (300.0, 300.0)).decision == (
+    # 100x58 → 94x54: уменьшение на 6% (6 мм) — больше авто, меньше предела 10%.
+    assert analyze_resample((100.0, 58.0), TARGET, (300.0, 300.0)).decision == (
         ResampleDecision.ASK_CONFIRMATION
     )
     assert analyze_resample(
-        (188.0, 108.0), TARGET, (300.0, 300.0), shrink_auto_mm=None
+        (100.0, 58.0), TARGET, (300.0, 300.0), shrink_auto_mm=None
     ).decision == ResampleDecision.AUTO_CORRECT
+
+
+def test_shrink_over_ten_percent_is_rejected_as_another_format() -> None:
+    # Комплект 26296412: A3 (297x420, 300 DPI) в заказе A4 — ошибка размера, не коррекция.
+    plan = analyze_resample((297.0, 420.0), (214.0, 301.0), (300.0, 300.0), allow_rotation=False)
+    assert plan.decision == ResampleDecision.REJECT
+    assert "уменьшение на 28% больше предела 10%" in plan.reason
+    assert "пришлите макет нужного размера" in plan.reason
+    # Вдвое больше при 300 DPI — тоже отказ; предел можно выключить.
+    assert analyze_resample((188.0, 108.0), TARGET, (300.0, 300.0)).decision == ResampleDecision.REJECT
+    assert analyze_resample(
+        (188.0, 108.0), TARGET, (300.0, 300.0), shrink_confirm_pct=None
+    ).decision == ResampleDecision.ASK_CONFIRMATION
+
+
+def test_crop_confirmation_is_tightened_to_reject_by_big_shrink() -> None:
+    # Обрезка 6 мм сама просила бы подтверждения, но уменьшение на 15% — отказ.
+    plan = analyze_resample((110.0, 70.0), TARGET, (300.0, 300.0))
+    assert plan.decision == ResampleDecision.REJECT
+
+
+def test_profile_shrink_confirm_limit_defaults_to_ten_percent() -> None:
+    assert get_profile("digital").shrink_confirm_pct == 10.0
 
 
 def test_enlargement_and_crop_limits_are_not_affected() -> None:
@@ -102,11 +126,18 @@ def test_vector_pdf_small_shrink_is_automatic_shrink() -> None:
 
 
 def test_vector_pdf_uses_only_the_size_rule() -> None:
-    # Ровно вдвое больше: вытягивание с искажением 0 отброшено, уменьшение на 94 мм — подтверждение.
-    plan = _pdf_plan((188.0, 108.0))
+    # 100x57.4 → 94x54: вытягивание с искажением ~0 отброшено, уменьшение на 6 мм — подтверждение.
+    plan = _pdf_plan((100.0, 54.0 * 100.0 / 94.0))
     assert plan.method == METHOD_SHRINK
     assert plan.decision == ResampleDecision.ASK_CONFIRMATION
     assert "предела авто" in plan.reason
+
+
+def test_vector_pdf_twice_the_format_is_rejected() -> None:
+    # Ровно вдвое больше: уменьшение на 50% — другой формат, отказ (ни shrink, ни stretch).
+    plan = _pdf_plan((188.0, 108.0))
+    assert plan.decision == ResampleDecision.REJECT
+    assert _pdf_plan((188.5, 108.5)).decision == ResampleDecision.REJECT
 
 
 def test_pdf_low_dpi_page_rescued_by_shrink_is_automatic() -> None:
@@ -142,8 +173,8 @@ def test_enlarging_fill_is_labelled_fill() -> None:
 
 
 def test_large_shrinking_stretch_needs_confirmation() -> None:
-    # Почти вдвое больше: вытягивание 0.2% уменьшило бы страницу на 94 мм без подтверждения.
-    plan = _pdf_plan((188.5, 108.5))
+    # 100x57.6: вытягивание ~0.3% уменьшило бы страницу на 6 мм без подтверждения.
+    plan = _pdf_plan((100.0, 57.6))
     assert plan.decision == ResampleDecision.ASK_CONFIRMATION
     assert plan.method == METHOD_STRETCH
 
@@ -219,6 +250,20 @@ def test_raster_big_shrink_asks_and_confirmation_marks_size_fix() -> None:
     assert not any("подтверждена" in warning for warning in check.warnings)
 
 
+def test_raster_far_bigger_than_format_is_an_error_not_a_confirmation() -> None:
+    # A3 вместо A4 (комплект 26296412): ошибка файла → красный заказ с диагностическим PDF.
+    check = _raster((297.0, 420.0), product=(297.0, 210.0))
+    _processor()._validate_file(check)
+
+    assert check.resample_decision == "reject"
+    assert not check.needs_resample and check.size_fix is None
+    assert not any("требуется подтверждение" in warning for warning in check.warnings)
+    assert any(
+        error.startswith("размер 297.0x420.0 мм; ожидается") and "больше предела 10%" in error
+        for error in check.errors
+    )
+
+
 def test_raster_rejected_confirmation_leaves_no_mark() -> None:
     check = _raster((98.0, 58.0))
     _processor()._validate_file(check)
@@ -290,7 +335,7 @@ def test_pdf_stretch_size_fix_on_large_format(tmp_path: Path) -> None:
 
 def test_pdf_big_shrink_asks_then_confirmation_marks_size_fix(tmp_path: Path) -> None:
     pdf = tmp_path / "job_(90x50)_4-4_(1-100).pdf"
-    _make_pdf(pdf, [(188.0, 108.0), (188.0, 108.0)])
+    _make_pdf(pdf, [(98.7, 56.7), (98.7, 56.7)])
 
     item = BatchProcessor(tmp_path, tmp_path / "out", pdf_resizer=_fake_resizer).inspect_orders()[0].files[0]
 
@@ -300,5 +345,5 @@ def test_pdf_big_shrink_asks_then_confirmation_marks_size_fix(tmp_path: Path) ->
 
     BatchProcessor.confirm_resample(item, True)
     assert item.size_fix["method"] == "shrink" and item.size_fix["auto"] is False
-    assert item.size_fix["from_mm"] == [188.0, 108.0] and item.size_fix["to_mm"] == [94.0, 54.0]
+    assert item.size_fix["from_mm"] == [98.7, 56.7] and item.size_fix["to_mm"] == [94.0, 54.0]
     assert "стр. 1" in item.size_fix["detail"] and "стр. 2" in item.size_fix["detail"]

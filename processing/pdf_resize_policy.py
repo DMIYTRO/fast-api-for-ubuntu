@@ -42,7 +42,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
-from config.profiles import DEFAULT_SHRINK_AUTO_MAX_MM
+from config.profiles import DEFAULT_SHRINK_AUTO_MAX_MM, DEFAULT_SHRINK_CONFIRM_MAX_PCT
 
 from .resample_policy import (
     METHOD_CANVAS,
@@ -121,6 +121,8 @@ class PdfResizeLimits:
     stretch_confirm_pct: float = 0.0
     #: Предел автоматического уменьшения, мм (``PrePressProfile.shrink_auto_mm``).
     shrink_auto_mm: float = DEFAULT_SHRINK_AUTO_MAX_MM
+    #: Предел уменьшения с подтверждением, % (``PrePressProfile.shrink_confirm_pct``).
+    shrink_confirm_pct: float | None = DEFAULT_SHRINK_CONFIRM_MAX_PCT
     #: ``canvas`` (метки без масштабирования): пределы на ОДИН край, мм.
     canvas_auto_edge_mm: float = 4.0
     canvas_confirm_edge_mm: float = 8.0
@@ -155,6 +157,7 @@ def _fill_plan(actual, target, dpi, limits) -> PdfPagePlan:
         confirm_crop_mm=limits.confirm_mm,
         allow_rotation=False,
         shrink_auto_mm=limits.shrink_auto_mm,
+        shrink_confirm_pct=limits.shrink_confirm_pct,
     )
     method = METHOD_SHRINK if is_shrink(actual, target, limits.metadata_tolerance_mm) else METHOD_FILL
     return PdfPagePlan(
@@ -200,13 +203,21 @@ def _stretch_plan(actual, target, dpi, limits) -> PdfPagePlan | None:
         f"вытягивание {scale[0] * 100:.1f}% × {scale[1] * 100:.1f}%: "
         f"пропорции изменятся на {distortion:.2f}%"
     )
-    if decision == ResampleDecision.AUTO_CORRECT and is_shrink(actual, target, limits.metadata_tolerance_mm):
+    if is_shrink(actual, target, limits.metadata_tolerance_mm):
         # Вытягивание, которое уменьшает страницу по обеим осям, — тоже уменьшение:
-        # крупное без подтверждения не применяется (то же правило, что у shrink).
+        # крупное без подтверждения не применяется, слишком крупное не применяется
+        # вовсе (те же правила, что у shrink).
         verdict = shrink_verdict(
-            actual, target, dpi, min(effective), limits.min_dpi, limits.shrink_auto_mm
+            actual, target, dpi, min(effective), limits.min_dpi, limits.shrink_auto_mm,
+            limits.shrink_confirm_pct,
         )
-        if verdict is not None and verdict[0] == ResampleDecision.ASK_CONFIRMATION:
+        if verdict is not None and verdict[0] == ResampleDecision.REJECT:
+            return None
+        if (
+            decision == ResampleDecision.AUTO_CORRECT
+            and verdict is not None
+            and verdict[0] == ResampleDecision.ASK_CONFIRMATION
+        ):
             decision, reason = verdict[0], f"{reason}; {verdict[1]}"
     return PdfPagePlan(
         decision, METHOD_STRETCH, target, scale, (0.0, 0.0), (0.0, 0.0), effective, reason,
