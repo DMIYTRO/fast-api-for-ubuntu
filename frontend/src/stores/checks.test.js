@@ -131,7 +131,7 @@ describe("checks store", () => {
     await store.setPage(2);
 
     expect(api.orders).toHaveBeenNthCalledWith(1, "run-1", {
-      page: 1, page_size: 10, status: "passed", search: "", active_only: true,
+      page: 1, page_size: 10, status: "passed", search: "", active_only: true, exclude_kits: true,
     });
     expect(store.pageInfo.total_pages).toBe(3);
     expect(store.orders.map((order) => order.order_id)).toEqual(["111"]);
@@ -182,7 +182,7 @@ describe("checks store", () => {
     await store.loadOrders(5);
 
     expect(api.orders).toHaveBeenNthCalledWith(2, "run-1", {
-      page: 2, page_size: 10, status: "passed", search: "", active_only: true,
+      page: 2, page_size: 10, status: "passed", search: "", active_only: true, exclude_kits: true,
     });
     expect(store.page).toBe(2);
     expect(store.orders[0].order_id).toBe("112");

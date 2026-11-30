@@ -37,6 +37,7 @@ async function mountDashboard() {
   vi.spyOn(api, "run").mockResolvedValue({ id: "check-1", status: "completed" });
   vi.spyOn(api, "orders").mockResolvedValue({ items: [] });
   vi.spyOn(api, "runKits").mockResolvedValue({ kits: {} });
+  vi.spyOn(api, "kitGroups").mockResolvedValue({ kits: [], grouped_order_ids: [] });
   const startCheck = vi.spyOn(api, "start").mockResolvedValue({ id: "check-1" });
 
   host = document.createElement("div");

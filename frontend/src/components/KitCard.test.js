@@ -1,0 +1,170 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createApp, nextTick } from "vue";
+import { createPinia, setActivePinia } from "pinia";
+import KitCard from "./KitCard.vue";
+import { useKitsStore } from "../stores/kits.js";
+import { useChecksStore } from "../stores/checks.js";
+import { clearReturnDrafts } from "../stores/returnDrafts.js";
+import { api } from "../services/api.js";
+
+const MAIN = "26234881";
+const dto = (n, extra = {}) => ({
+  aggregate_id: `36056:${n}`, customer_id: "36056", order_id: String(n), status: "passed", review: null,
+  files: [{ id: `f${n}`, side: "face", filename: `(36056-${n})_face.pdf`, thumbnail_url: `/api/files/f${n}/preview?size=thumbnail` }],
+  ...extra,
+});
+const member = (n, position, extra = {}) => ({ aggregate_id: `36056:${n}`, order_id: String(n), position, status: "passed", reviewed: false, ...extra });
+const summary = (extra = {}) => ({
+  main_id: MAIN, size: 5, present: 3, incomplete: true, missing_ids: ["26234884", "26234885"], customer_id: "36056", format: "90x50",
+  status: "error", counts: { error: 1, warning: 0, passed: 2 }, active: 3, reviewed: 0, ...extra,
+});
+const ORDERS = [
+  dto(26234883, { status: "error", errors: ["Разрешение 180 DPI ниже 250"], customer_comment: "Прохання перевірити прізвища" }),
+  dto(26234881),
+  dto(26234882),
+];
+const MEMBERS = [member(26234883, 3, { status: "error" }), member(26234881, 1), member(26234882, 2)];
+const reasons = [{ category: "Разрешение", text: "Низкое разрешение изображений" }, { category: "Прочее", text: "Нет вылетов" }];
+
+let app;
+let host;
+let pinia;
+
+async function mount(kitSummary = summary()) {
+  pinia = createPinia();
+  setActivePinia(pinia);
+  const kits = useKitsStore();
+  const checks = useChecksStore();
+  checks.activeRun = { id: "run-1", status: "completed" };
+  kits.runId = "run-1";
+  kits.summaries = [kitSummary];
+  kits.views = {};
+  vi.spyOn(api, "kitOrders").mockImplementation(async (_run, _main, { page = 1, page_size = 20 }) => ({
+    items: ORDERS.slice((page - 1) * page_size, page * page_size).map((order) => ({ ...order })),
+    page, page_size, total: ORDERS.length, total_pages: Math.ceil(ORDERS.length / page_size),
+    members: MEMBERS.map((item) => ({ ...item })),
+  }));
+  vi.spyOn(api, "setReview").mockResolvedValue({ updated: [] });
+  const events = [];
+  host = document.createElement("div");
+  document.body.append(host);
+  app = createApp(KitCard, { summary: kitSummary, runId: "run-1", reasons, onKitAction: (...args) => events.push(args) });
+  app.use(pinia).mount(host);
+  await nextTick();
+  return { kits, checks, events };
+}
+const button = (text) => [...host.querySelectorAll("button")].find((item) => item.textContent.includes(text));
+const settle = async () => { await vi.waitFor(() => {}); await new Promise((resolve) => setTimeout(resolve, 0)); await nextTick(); };
+
+beforeEach(() => {
+  clearReturnDrafts();
+  vi.restoreAllMocks();
+  // Превью в раскрытой строке грузятся через fetch: в тестах — без ответа.
+  vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
+});
+afterEach(() => {
+  app?.unmount();
+  host?.remove();
+  vi.unstubAllGlobals();
+});
+
+describe("KitCard", () => {
+  it("renders the collapsed summary without loading the orders", async () => {
+    await mount();
+    expect(host.textContent).toContain("№ 26234881");
+    expect(host.textContent).toContain("Просмотрено 0/3");
+    expect(button("В печать").textContent).toContain("В печать · 2");
+    expect(host.querySelector(".kit-row")).toBeNull();
+    expect(api.kitOrders).not.toHaveBeenCalled();
+  });
+
+  it("shows an incomplete badge with the missing order numbers", async () => {
+    await mount();
+    const badge = host.querySelector(".kit-incomplete");
+    expect(badge.textContent).toBe("Неполный: 3/5");
+    expect(badge.title).toContain("26234884, 26234885");
+    badge.click();
+    await nextTick();
+    expect(host.querySelector(".kit-missing").textContent).toContain("26234884, 26234885");
+    // Значок не ограничивает действия.
+    expect(button("Вернуть комплект").disabled).toBe(false);
+  });
+
+  it("opens the table with thumbnails and expands a row in place", async () => {
+    await mount();
+    button("Показать заказы").click();
+    await settle();
+    const rows = host.querySelectorAll(".kit-row:not(.kit-row-head)");
+    expect(rows).toHaveLength(3);
+    expect(rows[0].querySelector("img").getAttribute("src")).toBe("/api/files/f26234883/preview?size=thumbnail");
+    expect(rows[0].textContent).toContain("3/5");
+    expect(rows[0].querySelector(".kit-issue").className).toContain("issue-error");
+    expect(rows[1].textContent).toContain("главный");
+
+    rows[0].click();
+    await nextTick();
+    const detail = host.querySelector(".kit-detail");
+    expect(detail.textContent).toContain("позиция 3 из 5");
+    expect(detail.textContent).toContain("Прохання перевірити прізвища");
+    expect(detail.querySelector(".preview-pair")).not.toBeNull();
+  });
+
+  it("«Просмотрен → следующий» saves the review and opens the next unreviewed order", async () => {
+    const { kits } = await mount();
+    button("Показать заказы").click();
+    await settle();
+    host.querySelector(".kit-row:not(.kit-row-head)").click();
+    await nextTick();
+    host.querySelector("[data-action=review-next]").click();
+    await settle();
+    expect(api.setReview).toHaveBeenCalledWith("run-1", ["36056:26234883"], true);
+    expect(kits.viewOf(MAIN).expandedId).toBe("36056:26234881");
+    expect(host.querySelector(".kit-row.open").dataset.order).toBe("36056:26234881");
+    expect(host.textContent).toContain("Просмотрено 1/3");
+    expect(host.querySelector(".kit-row[data-order='36056:26234883'] .kit-review").textContent).toContain("просмотрен");
+  });
+
+  it("«Страница просмотрена» marks every row of the page", async () => {
+    await mount();
+    button("Показать заказы").click();
+    await settle();
+    host.querySelector("[data-action=review-page]").click();
+    await settle();
+    expect(api.setReview).toHaveBeenCalledWith("run-1", ["36056:26234883", "36056:26234881", "36056:26234882"], true);
+    expect(host.textContent).toContain("Просмотрено 3/3");
+    expect(host.querySelector("[data-action=review-page]").disabled).toBe(true);
+  });
+
+  it("assigns the kit comment to all members and clears it", async () => {
+    const { checks } = await mount();
+    button("Комментарий для комплекта").click();
+    await settle();
+    expect(host.textContent).toContain("Sborka получит один комментарий");
+    expect(host.querySelector(".kit-comment-count").textContent).toBe("назначено 0 из 3");
+    host.querySelector(".kit-comment-reasons input").click();
+    await nextTick();
+    expect(host.querySelector(".kit-comment-preview").textContent).toBe("Низкое разрешение изображений.");
+    button("Назначить всем").click();
+    await settle();
+    for (const item of MEMBERS) expect(checks.returnCommentFor(item)).toBe("Низкое разрешение изображений.");
+    expect(host.querySelector(".kit-comment-count").textContent).toBe("назначено 3 из 3");
+
+    button("Снять со всех").click();
+    await settle();
+    for (const item of MEMBERS) expect(checks.returnCommentFor(item)).toBe("");
+    expect(host.querySelector(".kit-comment-count").textContent).toBe("назначено 0 из 3");
+  });
+
+  it("delegates print and return of the kit to the dashboard", async () => {
+    const { events } = await mount();
+    button("В печать").click();
+    button("Вернуть комплект").click();
+    expect(events).toEqual([["print", MAIN], ["reject", MAIN]]);
+  });
+
+  it("disables kit print when no order is ready", async () => {
+    await mount(summary({ counts: { error: 3 }, incomplete: false }));
+    expect(button("В печать").disabled).toBe(true);
+    expect(host.querySelector(".kit-incomplete")).toBeNull();
+  });
+});
