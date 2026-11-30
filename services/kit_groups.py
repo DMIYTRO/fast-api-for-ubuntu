@@ -14,6 +14,10 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 HANDED_OFF_STATUSES = frozenset({"accepted_for_print", "returned_for_rework"})
 ERROR_STATUSES = frozenset({"error", "failed", "technical_error"})
 PASSED_STATUSES = frozenset({"passed", "completed"})
+#: Статусы, у которых уверенные подсказки возврата отмечаются сами (как ``PRESELECT_STATUSES``
+#: в ``frontend/src/stores/returnDrafts.js``).
+PRESELECT_BUCKETS = frozenset({"error", "warning"})
+_CONFIDENCE_RANK = {"high": 0, "medium": 1, "low": 2}
 #: Ключи ``counts`` сводки комплекта.
 COUNT_KEYS = (
     "error", "warning", "passed", "waiting_confirmation", "processing",
@@ -84,7 +88,19 @@ def order_summary(key: Any, order: Mapping[str, Any]) -> dict[str, Any]:
         "status": order.get("status"),
         "kit": dict(order["kit"]) if isinstance(order.get("kit"), Mapping) else None,
         "files": files,
+        "return_suggestions": suggestions_of(order),
     }
+
+
+def suggestions_of(order: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Подсказки причин возврата заказа (``return_suggestions`` DTO), только записи с текстом."""
+    value = order.get("return_suggestions")
+    if not isinstance(value, list):
+        return []
+    return [
+        dict(item) for item in value
+        if isinstance(item, Mapping) and isinstance(item.get("text"), str) and item["text"].strip()
+    ]
 
 
 def summaries_from_run(run: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -135,6 +151,70 @@ def _members_by_kit(
     return grouped
 
 
+def return_head(
+    main_id: str, members: Sequence[Mapping[str, Any]], kits: Mapping[str, Mapping[str, Any]],
+) -> Mapping[str, Any] | None:
+    """Заказ, комментарий которого уйдёт в Sborka при возврате комплекта.
+
+    Возврат комплекта отправляется в Sborka один раз — через главный заказ; если главного
+    нет среди активных заказов запуска, первым (по позиции) идёт другой заказ комплекта
+    и уходит под номером главного (``kit_send_as``). Так же упорядочивает возврат
+    интерфейс (``rejectGroups`` в ``frontend/src/stores/checks.js``).
+    """
+    active = [order for order in members if is_active(order)]
+    main = next((order for order in active if str(order.get("order_id")) == str(main_id)), None)
+    if main is not None:
+        return main
+    ordered = sorted(active, key=lambda order: (_position(order, kits), str(order.get("order_id"))))
+    return ordered[0] if ordered else None
+
+
+def kit_return_suggestions(
+    members: Sequence[Mapping[str, Any]], kits: Mapping[str, Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Подсказки причин возврата всего комплекта: объединение подсказок его активных заказов.
+
+    Одна запись на текст; ``order_ids`` — заказы, у которых она найдена, ``evidence`` —
+    первое доказательство с номером заказа, ``confidence`` — лучшая из найденных,
+    ``preselect`` — если подсказка отмечается сама хотя бы у одного красного или жёлтого
+    заказа (как у одиночного заказа). Порядок — по уверенности, затем по позиции заказа
+    и порядку правил внутри заказа.
+    """
+    ordered = sorted(
+        (order for order in members if is_active(order)),
+        key=lambda order: (_position(order, kits), str(order.get("order_id"))),
+    )
+    merged: dict[str, dict[str, Any]] = {}
+    for order in ordered:
+        order_id = str(order.get("order_id") or "")
+        preselectable = status_bucket(order.get("status")) in PRESELECT_BUCKETS
+        for item in suggestions_of(order):
+            text = item["text"]
+            entry = merged.get(text)
+            if entry is None:
+                evidence = str(item.get("evidence") or "").strip()
+                entry = merged[text] = {
+                    "text": text,
+                    "category": item.get("category"),
+                    "signal": item.get("signal"),
+                    "confidence": item.get("confidence"),
+                    "preselect": False,
+                    "evidence": f"№ {order_id}: {evidence}" if evidence and order_id else evidence,
+                    "order_ids": [],
+                }
+            elif _CONFIDENCE_RANK.get(str(item.get("confidence")), 3) < _CONFIDENCE_RANK.get(
+                str(entry.get("confidence")), 3
+            ):
+                entry["confidence"] = item.get("confidence")
+            if order_id and order_id not in entry["order_ids"]:
+                entry["order_ids"].append(order_id)
+            if preselectable and item.get("preselect") is True:
+                entry["preselect"] = True
+    values = list(merged.values())
+    values.sort(key=lambda entry: _CONFIDENCE_RANK.get(str(entry.get("confidence")), 3))
+    return values
+
+
 def _kit_summary(
     main_id: str, members: Sequence[Mapping[str, Any]], kits: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
@@ -155,6 +235,7 @@ def _kit_summary(
     worst = min((status_bucket(order.get("status")) for order in pool), key=_BUCKET_RANK.__getitem__)
     main = next((order for order in ordered if str(order.get("order_id")) == main_id), None)
     head = main or (ordered[0] if ordered else {})
+    head_order = return_head(main_id, members, kits)
     return {
         "main_id": main_id,
         "size": size,
@@ -166,6 +247,8 @@ def _kit_summary(
         "status": worst,
         "counts": counts,
         "active": len(active),
+        "return_suggestions": kit_return_suggestions(members, kits),
+        "return_head_id": (str(head_order.get("aggregate_id") or "") or None) if head_order else None,
     }
 
 

@@ -751,7 +751,7 @@ describe("run kits", () => {
 
     expect(store.orders[0].kit.main_id).toBe("26234881");
     expect(store.orders[1].kit).toBeUndefined();
-    expect(store.selectedKits).toEqual([{ main_id: "26234881", size: 19, selected: 1 }]);
+    expect(store.selectedKits).toMatchObject([{ main_id: "26234881", size: 19, selected: 1, comment: "" }]);
     await store.loadKits("run-1");
     expect(api.runKits).toHaveBeenCalledTimes(1); // повтор не чаще раза в 20 с
   });

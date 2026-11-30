@@ -9,12 +9,19 @@ export const PRESELECT_STATUSES = ["error", "warning"];
 
 export const CONFIDENCE_LABELS = { high: "точно", medium: "возможно", low: "на усмотрение" };
 
+// Заказ комплекта, через который возврат уходит в Sborka (обычно главный), несёт
+// `kit_return_suggestions` — подсказки всех активных заказов комплекта (сводка
+// GET …/kit-groups): Sborka получит один комментарий на весь комплект.
+const isKitReturnHead = (order) => Array.isArray(order?.kit_return_suggestions);
+
 export const returnSuggestions = (order) =>
-  (Array.isArray(order?.return_suggestions) ? order.return_suggestions : [])
+  (isKitReturnHead(order) ? order.kit_return_suggestions : Array.isArray(order?.return_suggestions) ? order.return_suggestions : [])
     .filter((item) => item && typeof item.text === "string" && item.text.trim());
 
 export const preselectedReasons = (order) => {
-  if (!PRESELECT_STATUSES.includes(order?.status)) return [];
+  // У подсказок комплекта preselect уже учитывает статусы его заказов (сервер), а
+  // главный заказ сам может быть зелёным.
+  if (!isKitReturnHead(order) && !PRESELECT_STATUSES.includes(order?.status)) return [];
   return [...new Set(returnSuggestions(order).filter((item) => item.preselect === true).map((item) => item.text))];
 };
 

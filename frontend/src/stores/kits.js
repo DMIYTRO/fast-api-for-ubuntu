@@ -141,6 +141,10 @@ export const useKitsStore = defineStore("kits", {
       const positions = new Map((this.members[mainId] || []).map((member) => [String(member.aggregate_id), member.position]));
       return (items || []).map((item) => {
         const order = decorateOrder(item, this.runId);
+        // Возврат комплекта уходит в Sborka через один заказ: ему — подсказки всего комплекта.
+        if (summary?.return_head_id && String(summary.return_head_id) === idOf(order)) {
+          order.kit_return_suggestions = Array.isArray(summary.return_suggestions) ? summary.return_suggestions : [];
+        }
         if (!order.kit?.main_id) {
           order.kit = {
             main_id: String(mainId),
