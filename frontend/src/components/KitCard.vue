@@ -117,7 +117,11 @@ function togglePageSelection() {
         <button v-for="chip in filterChips" :key="chip.key" type="button" class="kit-chip" :class="`chip-${chip.key}`" :aria-pressed="view.open && view.filter === chip.key" @click="kits.setFilter(main, chip.key)">{{ chip.label }}<b>{{ chip.count }}</b></button>
       </div>
       <button type="button" class="kit-link kit-comment-toggle" :aria-expanded="commentOpen" @click="commentOpen = !commentOpen">Комментарий для комплекта</button>
-      <button type="button" class="kit-link kit-toggle" :aria-expanded="view.open" @click="kits.toggleOpen(main)">{{ view.open ? "Свернуть ▴" : "Показать заказы ▾" }}</button>
+      <button type="button" class="kit-toggle" :class="{ open: view.open }" :aria-expanded="view.open" @click="kits.toggleOpen(main)">
+        <svg class="kit-toggle-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 8 10 12.5 14.5 8" /></svg>
+        <span>{{ view.open ? "Свернуть заказы" : "Показать заказы" }}</span>
+        <b v-if="!view.open">{{ kit.present ?? active }}</b>
+      </button>
     </div>
     <KitComment v-if="commentOpen" :main-id="main" :reasons="reasons" :total="active" />
     <div v-if="actionOutcome" class="kit-note kit-action-outcome" :class="actionOutcome.tone === 'ok' ? 'note-ok' : 'note-bad'" :role="actionOutcome.tone === 'ok' ? 'status' : 'alert'">
@@ -136,7 +140,7 @@ function togglePageSelection() {
         <template v-for="item in items" :key="idOf(item)">
           <div class="kit-row" :class="rowClass(item)" :data-order="idOf(item)" :aria-expanded="view.expandedId === idOf(item)" @click="onRowClick($event, item)">
             <input type="checkbox" :checked="checks.selected.includes(orderIdentity(item))" :aria-label="`Выбрать заказ ${item.order_id}`" @change="checks.toggle(item)">
-            <span class="kit-pos">{{ positionOf(item) ?? "—" }}/{{ size }}</span>
+            <span class="kit-pos"><i class="kit-dot" aria-hidden="true"></i>{{ positionOf(item) ?? "—" }}/{{ size }}</span>
             <span class="kit-thumbs">
               <span v-for="thumb in orderThumbnails(item)" :key="thumb.side" class="kit-thumb" :class="{ missing: thumb.missing }">
                 <img v-if="thumb.url" :src="thumb.url" :alt="`${thumb.side}: ${item.order_id}`" loading="lazy" decoding="async">
@@ -147,7 +151,7 @@ function togglePageSelection() {
             <span class="kit-issue" :class="`issue-${mainIssue(item).severity}`">{{ mainIssue(item).text }}<span v-if="mainIssue(item).more" class="kit-more">+{{ mainIssue(item).more }}</span><small v-if="failedResult(item)" class="kit-row-result" :title="failedResult(item).text">{{ failedResult(item).text }}</small></span>
           </div>
           <div v-if="openOrder && view.expandedId === idOf(item)" class="kit-full">
-            <button type="button" class="kit-link kit-full-close" :aria-label="`Свернуть заказ ${item.order_id}`" @click="kits.expand(main, idOf(item))">Свернуть заказ ▴</button>
+            <button type="button" class="kit-link kit-full-close" :aria-label="`Свернуть заказ ${item.order_id}`" @click="kits.expand(main, idOf(item))"><svg class="kit-toggle-icon flipped" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 8 10 12.5 14.5 8" /></svg>Свернуть заказ</button>
             <RunOrderCard :order="openOrder" :run-id="runId" :reasons="reasons" />
           </div>
         </template>
@@ -168,10 +172,8 @@ function togglePageSelection() {
 </template>
 
 <style scoped>
-.kit-card{border-left:4px solid var(--line-strong)}
-.kit-card.order-error,.kit-card.order-failed,.kit-card.order-technical_error{border-left-color:var(--red)}
-.kit-card.order-warning,.kit-card.order-waiting_confirmation{border-left-color:var(--amber)}
-.kit-card.order-passed,.kit-card.order-completed{border-left-color:var(--green)}
+/* Без цветных полос слева (как у карточки заказа): статус комплекта — в плашке заголовка,
+   статус строки — точкой у позиции; полосы карточки, строк и раскрытого заказа накладывались. */
 .kit-meta{align-items:center}
 .kit-incomplete{border:1px solid var(--amber-line);border-radius:99px;background:var(--amber-bg);color:var(--amber-ink);padding:2px 8px;font:inherit;font-size:11px;font-weight:800;cursor:pointer}
 .kit-missing{padding:8px 18px;border-bottom:1px solid var(--line);background:var(--amber-bg);color:var(--amber-ink);font-size:12px;overflow-wrap:anywhere}
@@ -182,6 +184,15 @@ function togglePageSelection() {
 .kit-chip.chip-error b{color:var(--red-ink)}.kit-chip.chip-warning b{color:var(--amber-ink)}
 .kit-chip[aria-pressed=true]{border-color:var(--blue-line);background:var(--blue-bg);color:var(--brand-ink)}
 .kit-comment-toggle{margin-left:auto}
+.kit-toggle{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:5px 12px 5px 8px;border:1px solid var(--blue-line);border-radius:9px;background:var(--blue-bg);color:var(--brand-ink);font:inherit;font-size:12.5px;font-weight:800;cursor:pointer;transition:background .15s,border-color .15s}
+.kit-toggle:hover{border-color:var(--brand-ink)}
+.kit-toggle:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.kit-toggle b{min-width:20px;padding:1px 6px;border-radius:99px;background:var(--surface);font-size:11px;font-weight:850;text-align:center}
+.kit-toggle.open{border-color:var(--line-strong);background:var(--surface);color:var(--ink-2)}
+.kit-toggle-icon{flex:none;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round;transition:transform .15s}
+.kit-toggle.open .kit-toggle-icon,.kit-toggle-icon.flipped{transform:rotate(180deg)}
+.kit-full-close{display:inline-flex;align-items:center;gap:3px}
+.kit-full-close .kit-toggle-icon{width:15px;height:15px}
 .kit-link{border:0;background:none;color:var(--brand-ink);font:inherit;font-size:12px;font-weight:750;padding:3px 4px;cursor:pointer}
 .kit-note{display:flex;align-items:center;gap:8px;padding:7px 18px;border-top:1px solid var(--line);font-size:12px}
 .kit-note.note-ok{background:var(--green-bg);color:var(--green-ink)}.kit-note.note-bad{background:var(--red-bg);color:var(--red-ink)}
@@ -189,14 +200,15 @@ function togglePageSelection() {
 .kit-row-result{display:block;overflow:hidden;color:var(--red-ink);font-size:11px;font-weight:650;text-overflow:ellipsis;white-space:nowrap}
 /* --kit-thumb: сторона квадратной миниатюры; лицо и оборот рядом, макет любой ориентации виден целиком. */
 .kit-table{--kit-thumb:80px;border-top:1px solid var(--line)}
-.kit-row{display:grid;grid-template-columns:22px 46px calc(var(--kit-thumb) * 2 + 4px) minmax(130px,1fr) minmax(160px,1.6fr);gap:10px;align-items:center;padding:5px 18px;border-bottom:1px solid var(--line);border-left:3px solid transparent;cursor:pointer;font-size:12px}
+.kit-row{display:grid;grid-template-columns:22px 46px calc(var(--kit-thumb) * 2 + 4px) minmax(130px,1fr) minmax(160px,1.6fr);gap:10px;align-items:center;padding:5px 18px;border-bottom:1px solid var(--line);cursor:pointer;font-size:12px}
 .kit-row:hover{background:var(--surface-2)}
-.kit-row.row-error{border-left-color:var(--red)}.kit-row.row-warning{border-left-color:var(--amber)}
+.kit-dot{display:inline-block;width:8px;height:8px;margin-right:6px;border-radius:50%;background:var(--green);vertical-align:1px}
+.kit-row.row-error .kit-dot{background:var(--red)}.kit-row.row-warning .kit-dot{background:var(--amber)}.kit-row.row-pending .kit-dot{background:var(--line-strong)}
 .kit-row.open{background:var(--blue-bg)}
 .kit-row-head{cursor:default;background:var(--surface-2);color:var(--muted);font-size:10.5px;font-weight:750;letter-spacing:.04em;text-transform:uppercase}
 .kit-row-head:hover{background:var(--surface-2)}
 .kit-row input{width:15px;height:15px;margin:0;accent-color:var(--brand)}
-.kit-pos{color:var(--muted);font:600 11px ui-monospace,monospace}
+.kit-pos{color:var(--muted);font:600 11px ui-monospace,monospace;white-space:nowrap}
 .kit-thumbs{display:flex;gap:4px}
 .kit-thumb{display:grid;place-items:center;flex:none;width:var(--kit-thumb);height:var(--kit-thumb);overflow:hidden;border-radius:5px;background:var(--surface-3)}
 .kit-thumb img{display:block;width:var(--kit-thumb);height:var(--kit-thumb);max-width:100%;max-height:100%;object-fit:contain}
@@ -207,7 +219,7 @@ function togglePageSelection() {
 .kit-issue{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .issue-error{color:var(--red-ink);font-weight:650}.issue-warning{color:var(--amber-ink);font-weight:650}.issue-ok{color:var(--green-ink)}.issue-pending{color:var(--muted)}
 .kit-more{margin-left:5px;color:var(--muted);font-size:11px;font-weight:600}
-.kit-full{display:grid;gap:6px;padding:8px 18px 12px 21px;border-bottom:1px solid var(--line);border-left:3px solid var(--brand);background:var(--surface-2)}
+.kit-full{display:grid;gap:6px;padding:8px 18px 12px;border-bottom:1px solid var(--line);background:var(--surface-2)}
 .kit-full>*{min-width:0}
 .kit-full-close{justify-self:end}
 .kit-empty{padding:10px 18px;color:var(--muted);font-size:12px}
