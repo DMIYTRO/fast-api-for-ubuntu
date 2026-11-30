@@ -6,7 +6,6 @@ export const KIT_FILTERS = [
   ["all", "Все"],
   ["error", "Ошибки"],
   ["warning", "Предупреждения"],
-  ["unreviewed", "Не просмотрены"],
 ];
 const ERROR_STATUSES = ["error", "failed", "technical_error"];
 const PROCESSING_STATUSES = ["detected", "processing", "pitstop_checking"];
@@ -14,21 +13,11 @@ const PROCESSING_STATUSES = ["detected", "processing", "pitstop_checking"];
 export const isErrorStatus = (status) => ERROR_STATUSES.includes(status);
 export const isProcessingStatus = (status) => PROCESSING_STATUSES.includes(status || "detected");
 
-/** Заказ (DTO или лёгкий member) попадает под фильтр таблицы комплекта. */
-export function matchesKitFilter(order, filter, reviewed) {
-  const status = order?.status || "detected";
-  if (filter === "error") return isErrorStatus(status);
-  if (filter === "warning") return status === "warning";
-  if (filter === "unreviewed") return !reviewed;
-  return true;
-}
-
-/** Число заказов комплекта под фильтром по сводке (counts / active / reviewed). */
+/** Число заказов комплекта под фильтром по сводке (counts / active). */
 export function kitFilterCount(summary, filter) {
   const counts = summary?.counts || {};
   if (filter === "error") return ERROR_STATUSES.reduce((sum, key) => sum + (Number(counts[key]) || 0), 0);
   if (filter === "warning") return Number(counts.warning) || 0;
-  if (filter === "unreviewed") return Math.max(0, (Number(summary?.active) || 0) - (Number(summary?.reviewed) || 0));
   return Number(summary?.active) || 0;
 }
 
@@ -76,9 +65,6 @@ export function mainIssue(order) {
   return { text: groups[0].message, severity: groups[0].severity, more: groups.length - 1 };
 }
 
-/** Все замечания заказа (ошибки и предупреждения) для раскрытой строки. */
-export const orderIssues = (order) => orderIssueGroups(order || {}).filter((group) => group.severity === "error" || group.severity === "warning");
-
 const withQuery = (url, key, value) => {
   const [path, query = ""] = String(url).split("?");
   const params = new URLSearchParams(query);
@@ -123,25 +109,6 @@ export function orderLabel(order) {
   const face = files.find((file) => sideOf(file) === "face") || files[0];
   const name = face?.filename || face?.name || "";
   return String(name).replace(/\.[^.]+$/, "");
-}
-
-/**
- * Следующий непросмотренный заказ после `currentId` в списке members (порядок сервера),
- * с учётом фильтра; `isReviewed(member)` — текущее состояние просмотра.
- */
-export function nextUnreviewed(members, currentId, filter, isReviewed) {
-  const list = members || [];
-  const index = list.findIndex((member) => String(member.aggregate_id) === String(currentId));
-  // После текущего, затем с начала списка (пропущенные выше).
-  const ordered = index >= 0 ? [...list.slice(index + 1), ...list.slice(0, index)] : list;
-  return ordered.find((member) => !isReviewed(member) && !isProcessingStatus(member.status) && matchesKitFilter(member, filter, isReviewed(member))) || null;
-}
-
-/** Страница (с 1) заказа в отфильтрованном списке members. */
-export function pageOfMember(members, id, filter, isReviewed, pageSize = KIT_PAGE_SIZE) {
-  const filtered = (members || []).filter((member) => matchesKitFilter(member, filter, isReviewed(member)));
-  const index = filtered.findIndex((member) => String(member.aggregate_id) === String(id));
-  return index < 0 ? null : Math.floor(index / pageSize) + 1;
 }
 
 export const plural = (count, one, few, many) => {

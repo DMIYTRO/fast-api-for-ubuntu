@@ -5,12 +5,12 @@ import { buildReturnComment, returnDraft } from "./returnDrafts.js";
 import { decorateOrder, isOrderPrintable, useChecksStore } from "./checks.js";
 import { actionResultView } from "../components/actionResult.js";
 import {
-  KIT_PAGE_SIZE, isProcessingStatus, kitMatchesSearch, kitMatchesStatusFilter, nextUnreviewed, orderThumbnails, pageOfMember,
+  KIT_PAGE_SIZE, kitMatchesSearch, kitMatchesStatusFilter, orderThumbnails,
 } from "../components/kitCard.js";
 
 // Головные карточки комплектов Sborka (GET /api/checks/{id}/kit-groups и …/kit-groups/{main}/orders).
 // Свёрнутая карточка живёт на сводке; страница из 20 строк загружается при раскрытии, следующая —
-// заранее (данные и миниатюры). Отметка «просмотрен» — PUT /api/checks/{id}/review.
+// заранее (данные и миниатюры). Строка раскрывается полной карточкой заказа (OrderCard).
 
 const MEMBER_PAGE_SIZE = 100;
 const REFRESH_DELAY_MS = 800;
@@ -22,7 +22,7 @@ const pageSequences = new Map();
 
 const pageKey = (mainId, filter, page) => `${mainId}|${filter}|${page}`;
 const idOf = (order) => String(order?.aggregate_id ?? order?.order_id ?? order?.id ?? "");
-const newView = () => ({ open: false, filter: "all", page: 1, shownKey: "", expandedId: null, fullId: null, loading: false, error: "", note: null });
+const newView = () => ({ open: false, filter: "all", page: 1, shownKey: "", expandedId: null, loading: false, error: "", note: null });
 
 /** Прогрев кэша браузера миниатюрами следующей страницы. Подменяется в тестах. */
 export const thumbnailPreloader = {
@@ -74,11 +74,6 @@ export const useKitsStore = defineStore("kits", {
     },
   },
   actions: {
-    isReviewed(order) {
-      if (!order) return false;
-      if (typeof order.reviewed === "boolean") return order.reviewed;
-      return Boolean(order.review);
-    },
     reset(runId = null) {
       clearTimeout(refreshTimer);
       refreshDueAt = 0;
@@ -233,123 +228,18 @@ export const useKitsStore = defineStore("kits", {
       view.open = true;
       view.filter = filter;
       view.expandedId = null;
-      view.fullId = null;
       return this.loadPage(main, 1);
     },
     setPage(mainId, page) {
       const view = this.views[String(mainId)];
       if (!view) return null;
       view.expandedId = null;
-      view.fullId = null;
       return this.loadPage(mainId, page);
     },
     expand(mainId, id) {
       const view = this.views[String(mainId)];
       if (!view) return;
       view.expandedId = String(view.expandedId) === String(id) ? null : String(id);
-      view.fullId = null;
-    },
-    toggleFull(mainId, id) {
-      const view = this.views[String(mainId)];
-      if (!view) return;
-      view.fullId = String(view.fullId) === String(id) ? null : String(id);
-    },
-    /** Меняет просмотр локально; возвращает id, у которых состояние действительно изменилось. */
-    _setReviewedLocal(ids, reviewed) {
-      const wanted = new Set(ids.map(String));
-      const changed = new Set();
-      for (const [main, members] of Object.entries(this.members)) {
-        let delta = 0;
-        for (const member of members) {
-          const id = String(member.aggregate_id);
-          if (!wanted.has(id) || member.reviewed === reviewed) continue;
-          member.reviewed = reviewed;
-          changed.add(id);
-          delta += reviewed ? 1 : -1;
-        }
-        const summary = this.summaryOf(main);
-        if (summary && delta) summary.reviewed = Math.max(0, Math.min(Number(summary.active) || 0, (Number(summary.reviewed) || 0) + delta));
-      }
-      for (const data of Object.values(this.pages)) {
-        for (const item of data.items) {
-          const id = idOf(item);
-          if (!wanted.has(id) || Boolean(item.review) === reviewed) continue;
-          item.review = reviewed ? { at: new Date().toISOString() } : null;
-          changed.add(id);
-        }
-      }
-      return [...changed];
-    },
-    _dropFilterPages(mainId, filter, keepKey = "") {
-      const prefix = `${mainId}|${filter}|`;
-      for (const key of Object.keys(this.pages)) if (key.startsWith(prefix) && key !== keepKey) delete this.pages[key];
-    },
-    /** Отметить/снять «просмотрен» (оптимистично, откат при ошибке). */
-    async markReviewed(mainId, ids, reviewed = true) {
-      const main = String(mainId);
-      const runId = this.runId;
-      const changed = this._setReviewedLocal(ids, reviewed);
-      if (!changed.length || !runId) return true;
-      this._dropFilterPages(main, "unreviewed", this.views[main]?.shownKey);
-      try {
-        for (let index = 0; index < changed.length; index += 500) {
-          await api.setReview(runId, changed.slice(index, index + 500), reviewed);
-        }
-        return true;
-      } catch (error) {
-        if (String(this.runId) === String(runId)) {
-          this._setReviewedLocal(changed, !reviewed);
-          const view = this.views[main];
-          if (view) view.note = { kind: "bad", text: `Не удалось сохранить отметку просмотра: ${error.message}` };
-        }
-        return false;
-      }
-    },
-    toggleReviewed(mainId, order) {
-      return this.markReviewed(mainId, [idOf(order)], !this.isReviewed(order));
-    },
-    /** «Просмотрен → следующий»: отметить и раскрыть следующий непросмотренный заказ. */
-    async reviewAndNext(mainId, order) {
-      const main = String(mainId);
-      const view = this.views[main];
-      if (!view) return null;
-      const id = idOf(order);
-      const saving = this.markReviewed(main, [id], true);
-      const members = this.members[main] || [];
-      const next = nextUnreviewed(members, id, view.filter, (member) => this.isReviewed(member));
-      if (!next) {
-        view.expandedId = null;
-        view.fullId = null;
-        await saving;
-        return null;
-      }
-      const nextId = String(next.aggregate_id);
-      const shown = this.pageOf(main);
-      if (!shown?.items.some((item) => idOf(item) === nextId)) {
-        const page = pageOfMember(members, nextId, view.filter, (member) => this.isReviewed(member)) || view.page;
-        await this.loadPage(main, page, { force: view.filter === "unreviewed" });
-      }
-      view.expandedId = nextId;
-      view.fullId = null;
-      await saving;
-      return nextId;
-    },
-    /** «Страница просмотрена»: отметить строки страницы и перейти к следующей. */
-    async reviewPage(mainId) {
-      const main = String(mainId);
-      const view = this.views[main];
-      const shown = this.pageOf(main);
-      if (!view || !shown) return;
-      const ids = shown.items.filter((item) => !this.isReviewed(item) && !isProcessingStatus(item.status)).map(idOf);
-      await this.markReviewed(main, ids, true);
-      view.expandedId = null;
-      view.fullId = null;
-      if (view.filter === "unreviewed") {
-        this._dropFilterPages(main, "unreviewed");
-        await this.loadPage(main, view.page, { force: true });
-      } else if (view.page < shown.total_pages) {
-        await this.loadPage(main, view.page + 1);
-      }
     },
     /** Лёгкий список всех активных заказов комплекта (для комментария комплекта). */
     async ensureMembers(mainId) {
@@ -401,7 +291,6 @@ export const useKitsStore = defineStore("kits", {
         total: orders.length,
         selected: chosen.length,
         skipped: orders.length - chosen.length,
-        unreviewed: chosen.filter((order) => !this.isReviewed(order)).length,
       };
     },
     /**
@@ -499,23 +388,10 @@ export const useKitsStore = defineStore("kits", {
         data.items.splice(index, 1, updated);
       }
     },
-    /** События запуска: order.review — отметка просмотра; изменения заказов — перечитать сводки. */
+    /** События запуска: изменения заказов — перечитать сводки и открытые страницы. */
     onRunEvent(event) {
       if (!event || !this.runId) return;
       if (event.run_id != null && String(event.run_id) !== String(this.runId)) return;
-      if (event.type === "order.review") {
-        const entries = Array.isArray(event.orders) ? event.orders : Array.isArray(event.updated) ? event.updated : [event];
-        const groups = new Map();
-        for (const entry of entries) {
-          const id = entry?.aggregate_id ?? entry?.order_id;
-          if (id == null || typeof (entry.reviewed ?? event.reviewed) !== "boolean") continue;
-          const reviewed = entry.reviewed ?? event.reviewed;
-          if (!groups.has(reviewed)) groups.set(reviewed, []);
-          groups.get(reviewed).push(String(id));
-        }
-        for (const [reviewed, ids] of groups) this._setReviewedLocal(ids, reviewed);
-        return;
-      }
       if (event.order || event.status || event.order_id != null || ["run.completed", "run.failed", "run.cancelled"].includes(event.type)) {
         this.scheduleRefresh();
       }

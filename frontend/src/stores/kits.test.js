@@ -5,34 +5,32 @@ import { useChecksStore } from "./checks.js";
 import { clearReturnDrafts, peekReturnDraft } from "./returnDrafts.js";
 import { orderIdentity } from "./orderIdentity.js";
 import { api } from "../services/api.js";
-import { kitMatchesSearch, kitMatchesStatusFilter, mainIssue, nextUnreviewed, orderThumbnails, pageOfMember } from "../components/kitCard.js";
+import { kitMatchesSearch, kitMatchesStatusFilter, mainIssue, orderThumbnails } from "../components/kitCard.js";
 
 const MAIN = "26234881";
 const dto = (n, extra = {}) => ({
-  aggregate_id: `36056:${n}`, customer_id: "36056", order_id: String(n), status: "passed", review: null,
+  aggregate_id: `36056:${n}`, customer_id: "36056", order_id: String(n), status: "passed",
   files: [{ id: `f${n}`, side: "face", filename: `(36056-${n})_face.pdf`, thumbnail_url: `/api/files/f${n}/preview?size=thumbnail` }],
   ...extra,
 });
-const member = (n, position, extra = {}) => ({ aggregate_id: `36056:${n}`, order_id: String(n), position, status: "passed", reviewed: false, ...extra });
+const member = (n, position, extra = {}) => ({ aggregate_id: `36056:${n}`, order_id: String(n), position, status: "passed", ...extra });
 const summary = (extra = {}) => ({
   main_id: MAIN, size: 5, present: 4, incomplete: true, missing_ids: ["26234885"], customer_id: "36056", format: "90x50",
-  status: "error", counts: { error: 1, warning: 1, passed: 2 }, active: 4, reviewed: 0, ...extra,
+  status: "error", counts: { error: 1, warning: 1, passed: 2 }, active: 4, ...extra,
 });
 
 // members в порядке сервера: ошибка, предупреждение, затем по позиции.
 const MEMBERS = [member(26234883, 3, { status: "error" }), member(26234882, 2, { status: "warning" }), member(26234881, 1), member(26234884, 4)];
 
-/** Фейк ручки страницы комплекта по списку DTO (фильтр all/error/warning/unreviewed). */
+/** Фейк ручки страницы комплекта по списку DTO (фильтр all/error/warning). */
 function fakeKitOrders(orders, members) {
   return vi.spyOn(api, "kitOrders").mockImplementation(async (_run, _main, { page = 1, page_size = 20, filter = "all" }) => {
-    const reviewed = new Set(members.filter((item) => item.reviewed).map((item) => item.aggregate_id));
     const filtered = orders.filter((order) => filter === "all"
       || (filter === "error" && order.status === "error")
-      || (filter === "warning" && order.status === "warning")
-      || (filter === "unreviewed" && !reviewed.has(order.aggregate_id)));
+      || (filter === "warning" && order.status === "warning"));
     const start = (page - 1) * page_size;
     return {
-      items: filtered.slice(start, start + page_size).map((order) => ({ ...order, review: reviewed.has(order.aggregate_id) ? { at: "x" } : null })),
+      items: filtered.slice(start, start + page_size).map((order) => ({ ...order })),
       page, page_size, total: filtered.length, total_pages: Math.max(1, Math.ceil(filtered.length / page_size)),
       members: members.map((item) => ({ ...item })),
     };
@@ -70,15 +68,6 @@ describe("kitCard logic", () => {
     expect(duplex.map((item) => item.url)).toEqual(["/api/files/x/preview?rev=2&size=thumbnail&page=1", "/api/files/x/preview?rev=2&size=thumbnail&page=2"]);
     const noBack = orderThumbnails({ files: [{ side: "face", preview_url: "/api/files/y/preview", parsed: { back_colors: 4 } }] });
     expect(noBack).toEqual([{ side: "face", url: "/api/files/y/preview?size=thumbnail" }, { side: "back", url: "", missing: true }]);
-  });
-
-  it("finds the next unreviewed member and its page, wrapping around", () => {
-    const reviewed = (item) => item.reviewed;
-    const list = [member(1, 1), member(2, 2, { reviewed: true }), member(3, 3), member(4, 4, { status: "error" })];
-    expect(nextUnreviewed(list, "36056:1", "all", reviewed).order_id).toBe("3");
-    expect(nextUnreviewed(list, "36056:4", "all", reviewed).order_id).toBe("1");
-    expect(nextUnreviewed(list, "36056:1", "error", reviewed).order_id).toBe("4");
-    expect(pageOfMember(list, "36056:4", "all", reviewed, 2)).toBe(2);
   });
 
   it("matches a kit card by status filter and by main or member number", () => {
@@ -129,54 +118,27 @@ describe("kits store", () => {
     expect(kits.pageOf(MAIN).items).toHaveLength(10);
   });
 
-  it("marks orders reviewed optimistically and rolls back on a failed save", async () => {
-    const { kits } = await setupRun();
-    fakeKitOrders(MEMBERS.map((item) => dto(item.order_id, { status: item.status })), MEMBERS);
-    await kits.toggleOpen(MAIN);
-    const save = vi.spyOn(api, "setReview").mockResolvedValueOnce({ updated: [] }).mockRejectedValueOnce(new Error("нет связи"));
-
-    await kits.markReviewed(MAIN, ["36056:26234883"], true);
-    expect(save).toHaveBeenCalledWith("run-1", ["36056:26234883"], true);
-    expect(kits.summaryOf(MAIN).reviewed).toBe(1);
-    expect(kits.isReviewed(kits.pageOf(MAIN).items[0])).toBe(true);
-
-    await kits.markReviewed(MAIN, ["36056:26234882"], true);
-    expect(kits.summaryOf(MAIN).reviewed).toBe(1);
-    expect(kits.isReviewed(kits.pageOf(MAIN).items[1])).toBe(false);
-    expect(kits.viewOf(MAIN).note.text).toContain("нет связи");
-  });
-
-  it("«Просмотрен → следующий» opens the next unreviewed order, loading its page", async () => {
+  it("opens one order of the kit at a time and collapses it on a filter or page change", async () => {
     const { kits } = await setupRun([summary({ active: 25, size: 25 })]);
-    const orders = Array.from({ length: 25 }, (_, index) => dto(100 + index));
-    const members = orders.map((order, index) => member(Number(order.order_id), index + 1, { reviewed: index >= 1 && index <= 19 }));
-    fakeKitOrders(orders, members);
-    vi.spyOn(api, "setReview").mockResolvedValue({ updated: [] });
+    const orders = Array.from({ length: 25 }, (_, index) => dto(100 + index, index === 0 ? { status: "error" } : {}));
+    fakeKitOrders(orders, orders.map((order, index) => member(Number(order.order_id), index + 1, { status: order.status })));
     await kits.toggleOpen(MAIN);
+
     kits.expand(MAIN, "36056:100");
+    expect(kits.viewOf(MAIN).expandedId).toBe("36056:100");
+    kits.expand(MAIN, "36056:101");
+    expect(kits.viewOf(MAIN).expandedId).toBe("36056:101");
+    kits.expand(MAIN, "36056:101");
+    expect(kits.viewOf(MAIN).expandedId).toBeNull();
 
-    const next = await kits.reviewAndNext(MAIN, kits.pageOf(MAIN).items[0]);
-    expect(api.setReview).toHaveBeenCalledWith("run-1", ["36056:100"], true);
-    expect(next).toBe("36056:120");
-    expect(kits.viewOf(MAIN).page).toBe(2);
-    expect(kits.viewOf(MAIN).expandedId).toBe("36056:120");
-  });
-
-  it("«Страница просмотрена» marks the page and moves to the next one", async () => {
-    const { kits } = await setupRun([summary({ active: 25, size: 25 })]);
-    const orders = Array.from({ length: 25 }, (_, index) => dto(100 + index, index === 3 ? { status: "processing" } : {}));
-    const members = orders.map((order, index) => member(Number(order.order_id), index + 1, { status: order.status, reviewed: index === 0 }));
-    fakeKitOrders(orders, members);
-    vi.spyOn(api, "setReview").mockResolvedValue({ updated: [] });
-    await kits.toggleOpen(MAIN);
-
-    await kits.reviewPage(MAIN);
-    const [, ids, reviewed] = api.setReview.mock.calls[0];
-    expect(reviewed).toBe(true);
-    expect(ids).toHaveLength(18);
-    expect(ids).not.toContain("36056:100");
-    expect(ids).not.toContain("36056:103");
-    expect(kits.viewOf(MAIN).page).toBe(2);
+    kits.expand(MAIN, "36056:101");
+    await kits.setPage(MAIN, 2);
+    expect(kits.viewOf(MAIN).expandedId).toBeNull();
+    kits.expand(MAIN, "36056:120");
+    await kits.setFilter(MAIN, "error");
+    expect(kits.viewOf(MAIN).expandedId).toBeNull();
+    expect(kits.pageOf(MAIN).items.map((item) => item.order_id)).toEqual(["100"]);
+    expect(kits.viewOf(MAIN)).not.toHaveProperty("fullId");
   });
 
   it("assigns one kit comment to every active member, loaded or not, and clears it", async () => {
@@ -202,13 +164,13 @@ describe("kits store", () => {
   it("selects printable kit members across pages of 100 for print", async () => {
     const { kits, checks } = await setupRun([summary({ active: 130, size: 130 })]);
     const orders = Array.from({ length: 130 }, (_, index) => dto(1000 + index, index < 5 ? { status: "error" } : {}));
-    const members = orders.map((order, index) => member(Number(order.order_id), index + 1, { status: order.status, reviewed: index >= 10 }));
+    const members = orders.map((order, index) => member(Number(order.order_id), index + 1, { status: order.status }));
     const kitOrders = fakeKitOrders(orders, members);
 
     const result = await kits.selectForAction(MAIN, "print");
     expect(kitOrders).toHaveBeenCalledWith("run-1", MAIN, { page: 1, page_size: 100, filter: "all" });
     expect(kitOrders).toHaveBeenCalledWith("run-1", MAIN, { page: 2, page_size: 100, filter: "all" });
-    expect(result).toEqual({ total: 130, selected: 125, skipped: 5, unreviewed: 5 });
+    expect(result).toEqual({ total: 130, selected: 125, skipped: 5 });
     expect(checks.selected).toHaveLength(125);
     expect(checks.canPrint).toBe(true);
     expect(checks.selectedKits).toEqual([{ main_id: MAIN, size: 130, selected: 125 }]);
@@ -229,15 +191,10 @@ describe("kits store", () => {
     expect(checks.selected).toEqual([]);
   });
 
-  it("applies order.review events and refreshes summaries after order events (debounced)", async () => {
+  it("refreshes summaries after order events (debounced)", async () => {
     const { kits } = await setupRun();
     fakeKitOrders(MEMBERS.map((item) => dto(item.order_id, { status: item.status })), MEMBERS);
     await kits.toggleOpen(MAIN);
-
-    kits.onRunEvent({ type: "order.review", run_id: "run-1", aggregate_id: "36056:26234884", order_id: "26234884", reviewed: true });
-    expect(kits.summaryOf(MAIN).reviewed).toBe(1);
-    kits.onRunEvent({ type: "order.review", run_id: "run-1", aggregate_id: "36056:26234884", reviewed: true });
-    expect(kits.summaryOf(MAIN).reviewed).toBe(1);
 
     vi.useFakeTimers();
     api.kitGroups.mockClear();

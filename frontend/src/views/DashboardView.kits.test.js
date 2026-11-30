@@ -8,7 +8,7 @@ import { orderFetchApi } from "../services/orderFetch.js";
 
 const MAIN = "26234881";
 const kitOrder = (n, position, extra = {}) => ({
-  aggregate_id: `36056:${n}`, customer_id: "36056", order_id: String(n), status: "passed", review: null, files: [], kit: { main_id: MAIN, position, size: 3 }, ...extra,
+  aggregate_id: `36056:${n}`, customer_id: "36056", order_id: String(n), status: "passed", files: [], kit: { main_id: MAIN, position, size: 3 }, ...extra,
 });
 const MEMBERS = [kitOrder(26234881, 1), kitOrder(26234882, 2, { status: "warning" }), kitOrder(26234883, 3, { status: "error" })];
 let app;
@@ -32,12 +32,12 @@ async function mountDashboard() {
   vi.spyOn(api, "orders").mockResolvedValue({ items: [{ aggregate_id: "36056:7", customer_id: "36056", order_id: "7", status: "passed", files: [] }], total: 1, total_pages: 1, counts: { all: 4 } });
   vi.spyOn(api, "runKits").mockResolvedValue({ kits: {} });
   vi.spyOn(api, "kitGroups").mockResolvedValue({
-    kits: [{ main_id: MAIN, size: 3, present: 3, incomplete: false, missing_ids: [], customer_id: "36056", format: "90x50", status: "error", counts: { error: 1, warning: 1, passed: 1 }, active: 3, reviewed: 0 }],
+    kits: [{ main_id: MAIN, size: 3, present: 3, incomplete: false, missing_ids: [], customer_id: "36056", format: "90x50", status: "error", counts: { error: 1, warning: 1, passed: 1 }, active: 3 }],
     grouped_order_ids: MEMBERS.map((order) => order.aggregate_id),
   });
   vi.spyOn(api, "kitOrders").mockImplementation(async (_run, _main, { page = 1, page_size = 20 }) => ({
     items: MEMBERS, page, page_size, total: 3, total_pages: 1,
-    members: MEMBERS.map((order) => ({ aggregate_id: order.aggregate_id, order_id: order.order_id, position: order.kit.position, status: order.status, reviewed: false })),
+    members: MEMBERS.map((order) => ({ aggregate_id: order.aggregate_id, order_id: order.order_id, position: order.kit.position, status: order.status })),
   }));
   host = document.createElement("div");
   document.body.append(host);
@@ -64,14 +64,12 @@ it("«Вернуть комплект» selects every active member and opens th
   expect(document.querySelector(".kit-return-warning").textContent).toContain(`Комплект ${MAIN}`);
 });
 
-it("«В печать» selects only printable members and asks about unreviewed ones first", async () => {
+it("«В печать» selects only printable members and goes straight to the usual print dialog", async () => {
   await mountDashboard();
   const print = vi.spyOn(api, "preparePrint").mockResolvedValue([]);
   [...host.querySelectorAll(".kit-card button")].find((item) => item.textContent.includes("В печать")).click();
-  await vi.waitFor(() => expect(document.body.textContent).toContain("из них не просмотрено оператором"));
-  expect(document.querySelector(".action-bar").textContent).toContain("Выбрано: 2");
-  [...document.querySelectorAll(".confirm-card button")].find((item) => item.textContent === "Продолжить").click();
   await vi.waitFor(() => expect(print).toHaveBeenCalled());
+  expect(document.body.textContent).not.toContain("не просмотрено");
   expect(print.mock.calls[0][0].order_ids).toEqual(["36056:26234881", "36056:26234882"]);
 });
 
@@ -99,7 +97,7 @@ it("shows a failed kit return in the kit card and in its rows, and clears it on 
   await vi.waitFor(() => expect(host.querySelectorAll(".kit-row-result")).toHaveLength(3));
   host.querySelector(".kit-row[data-order='36056:26234881']").click();
   await nextTick();
-  expect(host.querySelector(".kit-detail-result").textContent).toBe("Не найдено сформированное превью");
+  expect(host.querySelector(".kit-full .order-card .action-result").textContent).toBe("Не найдено сформированное превью");
 
   // Следующее действие по комплекту убирает прошлый итог.
   clickKitButton("Вернуть комплект");
@@ -111,8 +109,6 @@ it("reports a successful kit print in the kit card", async () => {
   await mountDashboard();
   vi.spyOn(api, "preparePrint").mockImplementation(async ({ order_ids }) => order_ids.map((id) => ({ order_id: id.split(":")[1], aggregate_id: id, status: "prepared" })));
   clickKitButton("В печать");
-  await vi.waitFor(() => expect(document.body.textContent).toContain("из них не просмотрено оператором"));
-  [...document.querySelectorAll(".confirm-card button")].find((item) => item.textContent === "Продолжить").click();
   await vi.waitFor(() => expect(host.querySelector(".kit-action-outcome")?.textContent).toContain("Отправлено в печать 2"));
   expect(host.querySelector(".kit-action-outcome").classList.contains("note-ok")).toBe(true);
 });
