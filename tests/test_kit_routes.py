@@ -1,4 +1,4 @@
-"""Ручки головной карточки комплекта: /kit-groups, страница комплекта, /review, exclude_kits."""
+"""Ручки головной карточки комплекта: /kit-groups, страница комплекта, exclude_kits."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 os.environ.setdefault("IMAGE_MAGIC_PASSWORD_HASH", PasswordHasher().hash("test-only-password"))
 
 import control_panel  # noqa: E402  (pytest only: conftest isolates the database)
+from server.models import CheckRun  # noqa: E402
 from server.settings import Settings  # noqa: E402
 from services.order_kits import KitResolver  # noqa: E402
 from tests.test_kit_groups import KitAdapter, kit_order  # noqa: E402
@@ -93,7 +94,8 @@ class KitRoutesTests(unittest.TestCase):
         self.assertEqual(kit["format"], "90x50")
         self.assertEqual(kit["status"], "error")
         self.assertEqual((kit["counts"]["error"], kit["counts"]["warning"], kit["counts"]["passed"]), (1, 1, 1))
-        self.assertEqual((kit["active"], kit["reviewed"]), (3, 0))
+        self.assertEqual(kit["active"], 3)
+        self.assertNotIn("reviewed", kit)
         self.assertEqual(body["kits"][1]["size"], 2)
         self.assertFalse(body["kits"][1]["incomplete"])
         self.assertEqual(
@@ -122,7 +124,7 @@ class KitRoutesTests(unittest.TestCase):
         self.assertEqual([item["order_id"] for item in excluded["items"]], ["2000"])
         self.assertEqual((excluded["total"], excluded["total_pages"]), (1, 1))
         self.assertEqual(excluded["counts"], plain["counts"])
-        self.assertIsNone(excluded["items"][0]["review"])
+        self.assertNotIn("review", excluded["items"][0])
         legacy = self.client.get(self.url("/orders")).json()
         self.assertEqual(len(legacy["items"]), 6)
         self.assertNotIn("counts", legacy)
@@ -134,11 +136,11 @@ class KitRoutesTests(unittest.TestCase):
         self.assertEqual([row["order_id"] for row in body["members"]], ["1001", "1002", "1000"])
         self.assertEqual(body["members"][0], {
             "aggregate_id": "36056:1001", "order_id": "1001", "position": 2,
-            "status": "error", "reviewed": False,
+            "status": "error",
         })
         self.assertEqual([item["order_id"] for item in body["items"]], ["1001", "1002"])
         self.assertIn("files", body["items"][0])
-        self.assertIsNone(body["items"][0]["review"])
+        self.assertNotIn("review", body["items"][0])
         self.assertEqual((body["page"], body["page_size"], body["total"], body["total_pages"]), (1, 2, 3, 2))
         second = self.client.get(self.url("/kit-groups/1000/orders?page=2&page_size=2")).json()
         self.assertEqual([item["order_id"] for item in second["items"]], ["1000"])
@@ -146,49 +148,42 @@ class KitRoutesTests(unittest.TestCase):
         self.assertEqual([item["order_id"] for item in warnings["items"]], ["1002"])
         self.assertEqual(warnings["total"], 1)
         self.assertEqual(len(warnings["members"]), 3)
-        self.assertEqual(self.client.get(self.url("/kit-groups/1000/orders?filter=bad")).status_code, 422)
+        for bad_filter in ("bad", "unreviewed"):
+            bad = self.client.get(self.url(f"/kit-groups/1000/orders?filter={bad_filter}"))
+            self.assertEqual(bad.status_code, 422, bad_filter)
+            self.assertEqual(bad.json()["error"]["code"], "invalid_kit_filter")
         self.assertEqual(self.client.get(self.url("/kit-groups/1000/orders?page_size=101")).status_code, 422)
         missing = self.client.get(self.url("/kit-groups/2000/orders"))
         self.assertEqual(missing.status_code, 404)
         self.assertEqual(missing.json()["error"]["code"], "kit_not_found")
 
-    def test_review_batch(self):
+    def test_review_marks_removed(self):
         response = self.client.put(self.url("/review"), json={
-            "order_ids": ["36056:1000", "36056:1001"], "reviewed": True,
+            "order_ids": ["36056:1000"], "reviewed": True,
         })
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"updated": [
-            {"aggregate_id": "36056:1000", "reviewed": True},
-            {"aggregate_id": "36056:1001", "reviewed": True},
-        ]})
-        events = [
-            event for event in self.client.app.state.coordinator.events(self.run_id)
-            if event.type == "order.review"
-        ]
-        self.assertEqual([event.data["aggregate_id"] for event in events], ["36056:1000", "36056:1001"])
-        self.assertTrue(all(event.data["reviewed"] for event in events))
-        order = self.client.get(self.url("/orders/36056:1000")).json()
-        self.assertTrue(order["review"]["by"])
-        self.assertTrue(order["review"]["at"])
+        self.assertIn(response.status_code, (404, 405))
+        # Отметка, оставшаяся в конверте старого запуска, наружу не отдаётся.
+        repository = self.client.app.state.coordinator.repository
+        run = repository.get_run(self.run_id)
+        run["orders"]["1000"]["review"] = {"by": "abcd", "at": "2026-11-29T10:00:00+00:00"}
+        repository.save_run(run)
+        with repository._session_factory() as session:
+            envelope = session.get(CheckRun, self.run_id).options_json
+        self.assertIn('"review"', envelope)
+        self.assertNotIn("review", repository.get_run(self.run_id)["orders"]["1000"])
+        order = self.client.get(self.url("/orders/36056:1000"))
+        self.assertEqual(order.status_code, 200, order.text)
+        self.assertNotIn("review", order.json())
+        page = self.client.get(self.url("/orders?page=1&page_size=10")).json()
+        self.assertTrue(all("review" not in item for item in page["items"]))
+        kit_page = self.client.get(self.url("/kit-groups/1000/orders")).json()
+        self.assertTrue(all("review" not in item for item in kit_page["items"]))
+        self.assertTrue(all("reviewed" not in row for row in kit_page["members"]))
         kit = self.client.get(self.url("/kit-groups")).json()["kits"][0]
-        self.assertEqual(kit["reviewed"], 2)
-        unreviewed = self.client.get(self.url("/kit-groups/1000/orders?filter=unreviewed")).json()
-        self.assertEqual([item["order_id"] for item in unreviewed["items"]], ["1002"])
-
-        cleared = self.client.put(self.url("/review"), json={"order_ids": ["36056:1000"], "reviewed": False})
-        self.assertEqual(cleared.json(), {"updated": [{"aggregate_id": "36056:1000", "reviewed": False}]})
-        self.assertIsNone(self.client.get(self.url("/orders/36056:1000")).json()["review"])
-
-        for body in ({}, {"order_ids": [], "reviewed": True}, {"order_ids": ["36056:1000"]},
-                     {"order_ids": ["x"] * 501, "reviewed": True}):
-            bad = self.client.put(self.url("/review"), json=body)
-            self.assertEqual(bad.status_code, 422, body)
-            self.assertEqual(bad.json()["error"]["code"], "invalid_review")
-        unknown = self.client.put(self.url("/review"), json={"order_ids": ["36056:9999"], "reviewed": True})
-        self.assertEqual(unknown.status_code, 404)
-        self.assertEqual(unknown.json()["error"]["code"], "order_not_found")
-        no_run = self.client.put("/api/checks/missing/review", json={"order_ids": ["1"], "reviewed": True})
-        self.assertEqual(no_run.json()["error"]["code"], "run_not_found")
+        self.assertNotIn("reviewed", kit)
+        self.assertEqual(
+            self.client.get(self.url("/kit-groups/1000/orders?filter=unreviewed")).status_code, 422
+        )
 
     def test_routes_are_protected(self):
         self.client.post("/api/auth/logout")
@@ -197,10 +192,6 @@ class KitRoutesTests(unittest.TestCase):
             ("get", "/kit-groups"), ("get", "/kit-groups/1000/orders"),
         ):
             self.assertEqual(getattr(self.client, method)(self.url(path)).status_code, 401)
-        self.assertEqual(
-            self.client.put(self.url("/review"), json={"order_ids": ["36056:1000"], "reviewed": True}).status_code,
-            401,
-        )
 
 
 if __name__ == "__main__":

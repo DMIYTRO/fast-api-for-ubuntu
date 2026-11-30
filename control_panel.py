@@ -250,8 +250,6 @@ def _decorate_order(run: dict[str, Any], order: dict[str, Any]) -> dict[str, Any
     order_id = str(order.get("order_id") or order.get("id") or "")
     order_ref = _custom_preview_storage_id(run, order)
     _ensure_return_suggestions(order)
-    # Отметка «просмотрен» головной карточки комплекта (services/kit_groups.py).
-    order["review"] = order.get("review") or None
     order["html_url"] = f"/runs/{run_id}/report"
     order["json_url"] = f"/api/checks/{run_id}/export.json"
     if order.get("actions"):

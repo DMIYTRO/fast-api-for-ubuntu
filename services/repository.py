@@ -178,30 +178,6 @@ class InMemoryRunRepository:
             self._append_event_locked(event)
             return deepcopy(event)
 
-    def save_order_extras_with_events(
-        self,
-        run: dict[str, Any],
-        items: list[tuple[str, str, dict[str, Any]]],
-    ) -> list[RunEvent]:
-        """Persist several orders (envelope-only changes) with one event each.
-
-        ``items`` is ``[(order_key, event_type, data), ...]``; only the listed
-        orders are copied (see ``SqlRunRepository.save_order_extras_with_events``).
-        """
-        with self._lock:
-            run_id = str(run["id"])
-            if run_id not in self._runs:
-                raise KeyError(run_id)
-            stored = self._runs[run_id].setdefault("orders", {})
-            for key in dict.fromkeys(str(key) for key, _type, _data in items):
-                stored[key] = deepcopy(run["orders"][key])
-            events = []
-            for _key, event_type, data in items:
-                event = self._new_event_locked(run_id, event_type, data)
-                self._append_event_locked(event)
-                events.append(deepcopy(event))
-            return events
-
     def _store_locked(
         self, run_id: str, run: dict[str, Any], *, include_orders: bool
     ) -> None:

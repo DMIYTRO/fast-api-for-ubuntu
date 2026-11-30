@@ -2,11 +2,8 @@
 
 Комплект (``services/order_kits.py``) показывается одной карточкой, если в запуске есть
 не меньше двух его заказов. Здесь — чистые функции над «лёгкими» заказами
-(``order_summary``: aggregate_id, order_id, customer_id, status, kit, review, files) и
+(``order_summary``: aggregate_id, order_id, customer_id, status, kit, files) и
 составом комплектов ``KitResolver.for_run``; транспорт — ``server/kit_routes.py``.
-
-Отметка «просмотрен» — order extra ``review`` ``{"by", "at"}`` (``None`` — не просмотрен),
-ставится пакетом ``RunCoordinator.apply_review``.
 """
 
 from __future__ import annotations
@@ -22,8 +19,7 @@ COUNT_KEYS = (
     "error", "warning", "passed", "waiting_confirmation", "processing",
     "cancelled", "accepted_for_print", "returned_for_rework",
 )
-KIT_PAGE_FILTERS = frozenset({"all", "error", "warning", "unreviewed"})
-REVIEW_MAX_IDS = 500
+KIT_PAGE_FILTERS = frozenset({"all", "error", "warning"})
 
 
 def status_bucket(status: Any) -> str:
@@ -67,10 +63,6 @@ def is_active(order: Mapping[str, Any]) -> bool:
     return str(order.get("status") or "") not in HANDED_OFF_STATUSES
 
 
-def is_reviewed(order: Mapping[str, Any]) -> bool:
-    return bool(order.get("review"))
-
-
 def aggregate_id_of(key: Any, order: Mapping[str, Any]) -> str:
     return str(order.get("aggregate_id") or key)
 
@@ -91,7 +83,6 @@ def order_summary(key: Any, order: Mapping[str, Any]) -> dict[str, Any]:
         "customer_id": order.get("customer_id"),
         "status": order.get("status"),
         "kit": dict(order["kit"]) if isinstance(order.get("kit"), Mapping) else None,
-        "review": order.get("review") or None,
         "files": files,
     }
 
@@ -175,7 +166,6 @@ def _kit_summary(
         "status": worst,
         "counts": counts,
         "active": len(active),
-        "reviewed": sum(1 for order in active if is_reviewed(order)),
     }
 
 
@@ -233,7 +223,6 @@ def sorted_active_members(
             "order_id": str(order.get("order_id") or ""),
             "position": _position(order, kits),
             "status": order.get("status"),
-            "reviewed": is_reviewed(order),
         }
         for order in members
         if is_active(order)
@@ -247,8 +236,6 @@ def filter_members(rows: Sequence[Mapping[str, Any]], filter_name: str) -> list[
         return [row for row in rows if status_bucket(row["status"]) == "error"]
     if filter_name == "warning":
         return [row for row in rows if status_bucket(row["status"]) == "warning"]
-    if filter_name == "unreviewed":
-        return [row for row in rows if not row["reviewed"]]
     return list(rows)
 
 

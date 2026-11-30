@@ -4,10 +4,7 @@
   (≥ 2 заказов комплекта в запуске) и ``grouped_order_ids``;
 * ``GET /api/checks/{run_id}/kit-groups/{main_id}/orders?page&page_size&filter`` —
   страница активных заказов комплекта (полные DTO) и лёгкий список всех его активных
-  заказов ``members``;
-* ``PUT /api/checks/{run_id}/review`` — пакетно отметить заказы просмотренными или снять
-  отметку (``{"order_ids": [...], "reviewed": true}``), событие ``order.review`` на
-  каждый изменённый заказ.
+  заказов ``members``.
 
 Логика — в ``services/kit_groups.py``; состав комплектов — ``KitResolver.for_run``
 (тот же кэш, что у ``GET /api/checks/{id}/kits``).
@@ -15,17 +12,15 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Any, Callable, Mapping
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.concurrency import run_in_threadpool
 
 from server.errors import APIError
-from services.coordinator import AmbiguousOrderError, RunNotFoundError
+from services.coordinator import RunNotFoundError
 from services.kit_groups import (
     KIT_PAGE_FILTERS,
-    REVIEW_MAX_IDS,
     filter_members,
     kit_members,
     load_kit_groups,
@@ -72,11 +67,6 @@ def resolve_kit_groups(
         )
     except RunNotFoundError as exc:
         raise _run_not_found(exc) from exc
-
-
-def _session_tag(session: Any) -> str | None:
-    value = str(getattr(session, "id", "") or "")
-    return value[:8] or None
 
 
 def create_kit_router(
@@ -148,48 +138,5 @@ def create_kit_router(
             "total_pages": total_pages,
             "members": rows,
         }
-
-    @router.put("/api/checks/{run_id}/review")
-    async def review_orders(
-        request: Request,
-        run_id: str,
-        body: Any = Body(default=None),
-        session: Any = Depends(protected),
-    ) -> dict[str, Any]:
-        order_ids = body.get("order_ids") if isinstance(body, dict) else None
-        reviewed = body.get("reviewed") if isinstance(body, dict) else None
-        if (
-            not isinstance(order_ids, list)
-            or not order_ids
-            or not all(isinstance(value, str) and value for value in order_ids)
-            or not isinstance(reviewed, bool)
-        ):
-            raise APIError(
-                422, "invalid_review",
-                "Передайте order_ids (список заказов) и reviewed (true или false).",
-            )
-        if len(order_ids) > REVIEW_MAX_IDS:
-            raise APIError(
-                422, "invalid_review",
-                f"За один раз можно отметить не больше {REVIEW_MAX_IDS} заказов.",
-            )
-        review = (
-            {"by": _session_tag(session), "at": datetime.now(timezone.utc).isoformat()}
-            if reviewed else None
-        )
-        coordinator = _coordinator(request)
-        try:
-            updated = await run_in_threadpool(
-                coordinator.apply_review, run_id, order_ids, review=review
-            )
-        except AmbiguousOrderError as exc:
-            raise APIError(
-                409, "ambiguous_order", "Номер заказа неоднозначен; используйте aggregate_id."
-            ) from exc
-        except RunNotFoundError as exc:
-            if not coordinator.run_exists(run_id):
-                raise _run_not_found(exc) from exc
-            raise APIError(404, "order_not_found", "Заказ не найден.") from exc
-        return {"updated": updated}
 
     return router
