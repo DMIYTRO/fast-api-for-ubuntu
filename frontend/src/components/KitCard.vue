@@ -219,10 +219,7 @@ function togglePageSelection() {
 .kit-issue{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .issue-error{color:var(--red-ink);font-weight:650}.issue-warning{color:var(--amber-ink);font-weight:650}.issue-ok{color:var(--green-ink)}.issue-pending{color:var(--muted)}
 .kit-more{margin-left:5px;color:var(--muted);font-size:11px;font-weight:600}
-/* Раскрытый заказ комплекта — темнее основного фона: подложка и сама карточка (её токены
-   поверхностей переопределены, чтобы все внутренние белые блоки потемнели одинаково). */
-.kit-full{--kit-open-panel:#dfe5ee;--kit-open-surface:#eef2f7;--kit-open-surface-2:#e6ebf2;display:grid;gap:6px;padding:10px 18px 14px;border-bottom:1px solid var(--line-strong);background:var(--kit-open-panel);box-shadow:inset 0 4px 8px -6px rgba(26,36,55,.35)}
-.kit-full :deep(.order-card){--surface:var(--kit-open-surface);--surface-2:var(--kit-open-surface-2);border-color:var(--line-strong);box-shadow:0 2px 10px rgba(26,36,55,.08)}
+.kit-full{display:grid;gap:6px;padding:8px 18px 12px;border-bottom:1px solid var(--line);background:var(--surface-2)}
 .kit-full>*{min-width:0}
 .kit-full-close{justify-self:end}
 .kit-empty{padding:10px 18px;color:var(--muted);font-size:12px}
@@ -241,9 +238,4 @@ function togglePageSelection() {
   .kit-table{--kit-thumb:64px}
   .kit-row{padding:5px 10px}
 }
-</style>
-
-<style>
-/* Тёмная тема раскрытого заказа комплекта (data-theme на <html>, вне scoped). */
-:root[data-theme="dark"] .kit-card .kit-full{--kit-open-panel:#0d1322;--kit-open-surface:#121a2a;--kit-open-surface-2:#172033}
 </style>
