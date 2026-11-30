@@ -80,6 +80,9 @@ _ORDER_STANDARD_KEYS = {
     "current_pdf_sha256",
     "pitstop",
 }
+#: Order extras of removed features: kept in old envelopes, never loaded back
+#: (``review`` — the former «просмотрен» mark of the kit head card).
+_RETIRED_ORDER_EXTRAS = ("review",)
 _PITSTOP_ORDER_KEYS = {
     "source_status",
     "pitstop_status",
@@ -472,7 +475,7 @@ class SqlRunRepository:
         """Light view of every order of a run (``services.kit_groups.order_summary``).
 
         Reads only the order and file columns plus the envelope extras (``kit``,
-        ``review``, parsed file names); no PDF revisions, PitStop or actions.
+        parsed file names); no PDF revisions, PitStop or actions.
         """
         with self._session_factory() as session:
             options_json = session.scalar(
@@ -544,44 +547,9 @@ class SqlRunRepository:
                 "customer_id": customer_id,
                 "status": status,
                 "kit": dict(kit) if isinstance(kit, dict) else None,
-                "review": extra.get("review") or None,
                 "files": files,
             })
         return result
-
-    def save_order_extras_with_events(
-        self,
-        run: dict[str, Any],
-        items: list[tuple[str, str, dict[str, Any]]],
-    ) -> list[RunEvent]:
-        """Persist envelope-only changes of several orders with one event each.
-
-        ``items`` is ``[(order_key, event_type, data), ...]``.  Only fields that live
-        in the run envelope (order extras such as ``review``) may have changed: the
-        order rows are not touched, the envelope is read and written once for the
-        whole list, so the cost grows with the number of changed orders only (plus
-        one blob rewrite, as for any operator action).
-        """
-        run_id = str(run["id"])
-        if not items:
-            return []
-        with self._session_factory() as session, session.begin():
-            record = session.get(CheckRun, run_id)
-            if record is None:
-                raise KeyError(run_id)
-            keys = list(dict.fromkeys(str(key) for key, _type, _data in items))
-            subset = {"orders": {key: run["orders"][key] for key in keys}}
-            file_ids = self._envelope_file_ids(session, run_id, subset, {})
-            envelope = _json_load(record.options_json, {})
-            for key in keys:
-                envelope = self._patched_envelope(
-                    envelope, run, key, run["orders"][key], file_ids.get(key, [])
-                )
-            record.options_json = _json_dump(envelope)
-            return [
-                self._add_event(session, run_id, event_type, data)
-                for _key, event_type, data in items
-            ]
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         with self._session_factory() as session:
@@ -1472,6 +1440,8 @@ class SqlRunRepository:
             )
             pitstop_fields = set(order.pop("__pitstop_fields__", []))
             pitstop_policy = order.pop("__pitstop_policy__", None)
+            for retired in _RETIRED_ORDER_EXTRAS:
+                order.pop(retired, None)
             files = []
             extras_for_files = (
                 file_extras.get(composite_key)

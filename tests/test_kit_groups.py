@@ -1,4 +1,4 @@
-"""Головная карточка комплекта: чистые функции и сохранение отметки «просмотрен»."""
+"""Головная карточка комплекта: чистые функции и лёгкие сводки заказов."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from server.database import Database
 from services.batch_adapter import OrderArtifacts, ProcessingOptions
 from services.coordinator import RunCoordinator, RunNotFoundError
 from services.kit_groups import (
+    KIT_PAGE_FILTERS,
     build_kit_groups,
     filter_members,
     kit_members,
@@ -22,17 +23,15 @@ from services.kit_groups import (
 from services.order_kits import kits_from_order_info
 from services.repository import InMemoryRunRepository
 from services.sql_repository import SqlRunRepository
-from tests.test_run_persistence_scaling import _count_statements
 
 
-def summary(order_id, status, *, customer="36056", review=None, width=90, height=50):
+def summary(order_id, status, *, customer="36056", width=90, height=50):
     return {
         "aggregate_id": f"{customer}:{order_id}",
         "order_id": order_id,
         "customer_id": customer,
         "status": status,
         "kit": None,
-        "review": review,
         "files": [{"name": f"{order_id}-face.pdf", "parsed": {"width_mm": width, "height_mm": height}}],
     }
 
@@ -47,7 +46,7 @@ KITS = kits_from_order_info([
 class PureTests(unittest.TestCase):
     def test_groups_summary_order_and_grouped_ids(self):
         orders = [
-            summary("100", "passed", review={"by": "a", "at": "t"}),
+            summary("100", "passed"),
             summary("101", "error"),
             summary("102", "accepted_for_print"),
             summary("200", "warning"),
@@ -74,7 +73,7 @@ class PureTests(unittest.TestCase):
         self.assertEqual(first["counts"]["passed"], 1)
         self.assertEqual(first["counts"]["accepted_for_print"], 1)
         self.assertEqual(first["active"], 2)
-        self.assertEqual(first["reviewed"], 1)
+        self.assertNotIn("reviewed", first)
         second = result["kits"][1]
         self.assertFalse(second["incomplete"])
         self.assertEqual(second["missing_ids"], [])
@@ -91,7 +90,7 @@ class PureTests(unittest.TestCase):
     def test_members_sorting_filter_and_page(self):
         orders = [
             summary("100", "passed"),
-            summary("101", "warning", review={"by": "a", "at": "t"}),
+            summary("101", "warning"),
             summary("102", "technical_error"),
             summary("103", "waiting_confirmation"),
         ]
@@ -100,13 +99,11 @@ class PureTests(unittest.TestCase):
         self.assertEqual([row["order_id"] for row in rows], ["102", "103", "101", "100"])
         self.assertEqual(rows[0], {
             "aggregate_id": "36056:102", "order_id": "102", "position": 3,
-            "status": "technical_error", "reviewed": False,
+            "status": "technical_error",
         })
         self.assertEqual([row["order_id"] for row in filter_members(rows, "error")], ["102"])
         self.assertEqual([row["order_id"] for row in filter_members(rows, "warning")], ["101"])
-        self.assertEqual(
-            [row["order_id"] for row in filter_members(rows, "unreviewed")], ["102", "103", "100"]
-        )
+        self.assertEqual(KIT_PAGE_FILTERS, {"all", "error", "warning"})
         page, total, pages = page_slice(rows, page=2, page_size=3)
         self.assertEqual(([row["order_id"] for row in page], total, pages), (["100"], 4, 2))
         self.assertIsNone(kit_members(orders, KITS, "200"))
@@ -182,7 +179,7 @@ class PersistenceTests(unittest.TestCase):
         self.addCleanup(database.dispose)
         return database, SqlRunRepository(database.session_factory, recover_interrupted=False)
 
-    def test_sql_summaries_page_filters_and_review(self):
+    def test_sql_summaries_and_page_filters(self):
         _database, repository = self.sql_repository()
         orders = [kit_order("1000"), kit_order("1001", error=True), kit_order("1002"), kit_order("2000")]
         coordinator, run_id = self.coordinator(repository, orders)
@@ -215,71 +212,21 @@ class PersistenceTests(unittest.TestCase):
         )
         self.assertEqual([item["order_id"] for item in only["items"]], ["1002"])
 
-        updated = coordinator.apply_review(
-            run_id, ["36056:1000", "36056:1001", "36056:1000"], review={"by": "abcd", "at": "t"}
-        )
-        self.assertEqual(updated, [
-            {"aggregate_id": "36056:1000", "reviewed": True},
-            {"aggregate_id": "36056:1001", "reviewed": True},
-        ])
-        reopened = SqlRunRepository(_database.session_factory, recover_interrupted=False)
-        stored = reopened.get_run(run_id)["orders"]
-        self.assertEqual(stored["1000"]["review"], {"by": "abcd", "at": "t"})
-        self.assertNotIn("review", stored["1002"])
-        self.assertEqual([item["review"] for item in reopened.list_order_summaries(run_id)][:3],
-                         [{"by": "abcd", "at": "t"}, {"by": "abcd", "at": "t"}, None])
-        events = [event for event in reopened.list_events(run_id) if event.type == "order.review"]
-        self.assertEqual([(event.data["aggregate_id"], event.data["reviewed"]) for event in events],
-                         [("36056:1000", True), ("36056:1001", True)])
+        self.assertNotIn("review", summaries[0])
 
-        # Повтор — без записи и событий; снятие отметки.
-        coordinator.apply_review(run_id, ["36056:1000"], review={"by": "x", "at": "y"})
-        self.assertEqual(len([e for e in reopened.list_events(run_id) if e.type == "order.review"]), 2)
-        coordinator.apply_review(run_id, ["36056:1000"], review=None)
-        self.assertIsNone(reopened.get_run(run_id)["orders"]["1000"]["review"])
-        with self.assertRaises(RunNotFoundError):
-            coordinator.apply_review(run_id, ["36056:1000", "36056:9999"], review={"by": "a", "at": "b"})
-        self.assertIsNone(reopened.get_run(run_id)["orders"]["1000"]["review"])
-
-    def test_review_statement_count_does_not_grow_with_run_size(self):
-        counts = []
-        for size in (6, 40):
-            database, repository = self.sql_repository(f"runs-{size}.sqlite3")
-            orders = [kit_order(str(1000 + index), size=size) for index in range(size)]
-            coordinator, run_id = self.coordinator(repository, orders)
-            run = repository.get_run(run_id)
-            ids = ["1000", "1001", "1002"]
-            statements, stop = _count_statements(database.engine)
-            try:
-                coordinator.repository.save_order_extras_with_events(
-                    run, [(key, "order.review", {"aggregate_id": key}) for key in ids]
-                )
-            finally:
-                stop()
-            counts.append(len(statements))
-        self.assertEqual(counts[0], counts[1])
-
-    def test_in_memory_review_and_live_carry_over(self):
+    def test_in_memory_summaries_and_exclude(self):
         repository = InMemoryRunRepository()
         coordinator, run_id = self.coordinator(repository, [kit_order("1000"), kit_order("1001")])
-        coordinator.apply_review(run_id, ["36056:1001"], review={"by": "a", "at": "b"})
-        self.assertEqual(repository.get_run(run_id)["orders"]["1001"]["review"], {"by": "a", "at": "b"})
         page = coordinator.list_orders_page(
             run_id, page=1, page_size=10, status="all", search="", exclude_ids=["36056:1001"],
         )
         self.assertEqual([item["order_id"] for item in page["items"]], ["1000"])
         self.assertEqual(page["counts"]["all"], 2)
-        self.assertEqual(coordinator.order_summaries(run_id)[1]["review"], {"by": "a", "at": "b"})
-
-        # Пересобранный DTO (без ключа review) не теряет отметку.
-        run = repository.get_run(run_id)
-        rebuilt = {key: value for key, value in run["orders"]["1001"].items() if key != "review"}
-        with coordinator._lock:
-            coordinator._commit_order_locked(
-                run, "1001", rebuilt, "order.test", lambda dto: {"order_id": "1001"},
-                update_counts=False,
-            )
-        self.assertEqual(repository.get_run(run_id)["orders"]["1001"]["review"], {"by": "a", "at": "b"})
+        summaries = coordinator.order_summaries(run_id)
+        self.assertEqual([item["order_id"] for item in summaries], ["1000", "1001"])
+        self.assertNotIn("review", summaries[1])
+        self.assertFalse(hasattr(coordinator, "apply_review"))
+        self.assertFalse(hasattr(repository, "save_order_extras_with_events"))
 
 
 if __name__ == "__main__":

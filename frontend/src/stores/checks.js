@@ -338,8 +338,6 @@ export const useChecksStore = defineStore("checks", {
       applyRunFileProgressEvent(this.fileProgress, event);
       const kits = useKitsStore();
       kits.onRunEvent(event);
-      // Отметка «просмотрен» не меняет заказ в общем списке.
-      if (event.type === "order.review") return;
       if (event.processed != null && event.total) this.activeRun.progress = Math.round(event.processed / event.total * 100);
       Object.assign(this.activeRun || {}, event.run || {});
       const orderData = event.order ? decorateOrder(event.order, this.activeRun?.id) : null;
@@ -491,6 +489,8 @@ export const useChecksStore = defineStore("checks", {
     async decide(order, decision) {
       await api.correction(this.activeRun.id, order.aggregate_id ?? order.order_id ?? order.id, { decision });
       await this.resync();
+      // Заказ комплекта показан в карточке комплекта: перечитать её страницу.
+      useKitsStore().scheduleRefresh();
     },
     async act(action, comment, conflictStrategy = "replace", confirmFailed = false) {
       const selectedOrders = this.selectedOrders;

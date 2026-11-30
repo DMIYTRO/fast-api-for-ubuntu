@@ -13,7 +13,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Iterable, Protocol, Sequence
+from typing import Any, Callable, Iterable, Protocol
 from uuid import uuid4
 
 from processing.models import OrderCheck
@@ -1042,91 +1042,6 @@ class RunCoordinator:
             self._changed.notify_all()
             return deepcopy(run["orders"][stored_key])
 
-    def apply_review(
-        self,
-        run_id: str,
-        order_ids: Sequence[str],
-        *,
-        review: dict[str, Any] | None,
-    ) -> list[dict[str, Any]]:
-        """Отметить заказы просмотренными (``review`` — ``{by, at}``) или снять отметку.
-
-        ``order["review"]`` — обычный order extra конверта (``None`` — не просмотрен;
-        ключ остаётся, чтобы пересборка DTO живого заказа не вернула старую отметку,
-        см. ``_commit_order_locked``). Все заказы проверяются до записи (неизвестный —
-        ``RunNotFoundError``, ничего не меняется). Изменённые заказы сохраняются одним
-        проходом (``save_order_extras_with_events``: конверт читается и пишется один раз),
-        на каждый — событие ``order.review``
-        ``{run_id, aggregate_id, order_id, customer_id, reviewed, review}``; заказ, уже
-        бывший в нужном состоянии, не пишется и события не даёт.
-        Возвращает ``[{aggregate_id, reviewed}]`` для всех запрошенных заказов.
-        """
-        reviewed = review is not None
-        with self._lock:
-            run = self._load_run_locked(run_id)
-            keys: list[str] = []
-            for order_id in order_ids:
-                key = _stored_order_key(run, str(order_id))
-                if key is None or key not in run["orders"]:
-                    raise RunNotFoundError(f"{run_id}/{order_id}")
-                if key not in keys:
-                    keys.append(key)
-            result: list[dict[str, Any]] = []
-            changed: list[str] = []
-            previous: dict[str, dict[str, Any]] = {}
-            for key in keys:
-                order = run["orders"][key]
-                result.append({
-                    "aggregate_id": str(order.get("aggregate_id") or key),
-                    "reviewed": reviewed,
-                })
-                if bool(order.get("review")) == reviewed:
-                    continue
-                previous[key] = order
-                updated = dict(order)
-                updated["review"] = dict(review) if review else None
-                run["orders"][key] = updated
-                changed.append(key)
-            if not changed:
-                return result
-            items = [
-                (
-                    key,
-                    "order.review",
-                    {
-                        "run_id": run_id,
-                        "aggregate_id": str(run["orders"][key].get("aggregate_id") or key),
-                        "order_id": str(run["orders"][key].get("order_id") or key),
-                        "customer_id": run["orders"][key].get("customer_id"),
-                        "reviewed": reviewed,
-                        "review": deepcopy(review) if review else None,
-                    },
-                )
-                for key in changed
-            ]
-            try:
-                saver = getattr(self.repository, "save_order_extras_with_events", None)
-                if callable(saver):
-                    events = saver(run, items)
-                else:
-                    events = [
-                        self.repository.save_order_with_event(
-                            run, key, event_type, data, envelope=ENVELOPE_PATCH
-                        )
-                        for key, event_type, data in items
-                    ]
-            except Exception:
-                for key, order in previous.items():
-                    run["orders"][key] = order
-                raise
-            for event, (_key, _type, data) in zip(events, items):
-                self._log_event(event, data)
-            context = self._live_context(run)
-            if context is not None:
-                context.summary = _summary_copy(run)
-            self._changed.notify_all()
-            return result
-
     def restore_order_snapshot(
         self, run_id: str, order_id: str, snapshot: dict[str, Any]
     ) -> dict[str, Any]:
@@ -2060,15 +1975,6 @@ class RunCoordinator:
             dto["customer_preview"] = public_customer_preview(
                 preview, run["id"], str(dto.get("aggregate_id") or key)
             )
-        if (
-            had_previous
-            and isinstance(previous, dict)
-            and "review" not in dto
-            and previous.get("review")
-        ):
-            # Отметка «просмотрен» (services/kit_groups.py) — extra оператора, его нет
-            # в OrderCheck: пересобранный DTO живого заказа её не теряет.
-            dto["review"] = previous["review"]
         orders[key] = dto
         if context is not None:
             if had_previous:

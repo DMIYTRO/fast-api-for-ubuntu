@@ -35,6 +35,12 @@ describe("connectRunEvents", () => {
     expect(FakeEventSource.instances[0].options).toEqual({ withCredentials: true });
   });
 
+  it("does not subscribe to the removed order.review event", () => {
+    connectRunEvents("run-1", { onEvent: vi.fn() });
+    expect(FakeEventSource.instances[0].listeners).not.toHaveProperty("order.review");
+    expect(FakeEventSource.instances[0].listeners).toHaveProperty("order.fold_layout");
+  });
+
   it("reconnects with the id of the last received event", () => {
     const onEvent = vi.fn();
     const onState = vi.fn();

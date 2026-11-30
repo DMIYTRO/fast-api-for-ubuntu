@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, nextTick } from "vue";
 import { createPinia, setActivePinia } from "pinia";
@@ -9,14 +10,14 @@ import { api } from "../services/api.js";
 
 const MAIN = "26234881";
 const dto = (n, extra = {}) => ({
-  aggregate_id: `36056:${n}`, customer_id: "36056", order_id: String(n), status: "passed", review: null,
+  aggregate_id: `36056:${n}`, customer_id: "36056", order_id: String(n), status: "passed",
   files: [{ id: `f${n}`, side: "face", filename: `(36056-${n})_face.pdf`, thumbnail_url: `/api/files/f${n}/preview?size=thumbnail` }],
   ...extra,
 });
-const member = (n, position, extra = {}) => ({ aggregate_id: `36056:${n}`, order_id: String(n), position, status: "passed", reviewed: false, ...extra });
+const member = (n, position, extra = {}) => ({ aggregate_id: `36056:${n}`, order_id: String(n), position, status: "passed", ...extra });
 const summary = (extra = {}) => ({
   main_id: MAIN, size: 5, present: 3, incomplete: true, missing_ids: ["26234884", "26234885"], customer_id: "36056", format: "90x50",
-  status: "error", counts: { error: 1, warning: 0, passed: 2 }, active: 3, reviewed: 0, ...extra,
+  status: "error", counts: { error: 1, warning: 0, passed: 2 }, active: 3, ...extra,
 });
 const ORDERS = [
   dto(26234883, { status: "error", errors: ["Разрешение 180 DPI ниже 250"], customer_comment: "Прохання перевірити прізвища" }),
@@ -44,7 +45,6 @@ async function mount(kitSummary = summary()) {
     page, page_size, total: ORDERS.length, total_pages: Math.ceil(ORDERS.length / page_size),
     members: MEMBERS.map((item) => ({ ...item })),
   }));
-  vi.spyOn(api, "setReview").mockResolvedValue({ updated: [] });
   const events = [];
   host = document.createElement("div");
   document.body.append(host);
@@ -72,7 +72,6 @@ describe("KitCard", () => {
   it("renders the collapsed summary without loading the orders", async () => {
     await mount();
     expect(host.textContent).toContain("№ 26234881");
-    expect(host.textContent).toContain("Просмотрено 0/3");
     expect(button("В печать").textContent).toContain("В печать · 2");
     expect(host.querySelector(".kit-row")).toBeNull();
     expect(api.kitOrders).not.toHaveBeenCalled();
@@ -90,49 +89,119 @@ describe("KitCard", () => {
     expect(button("Вернуть комплект").disabled).toBe(false);
   });
 
-  it("opens the table with thumbnails and expands a row in place", async () => {
+  it("opens the table with thumbnails and opens the full order card under a clicked row", async () => {
     await mount();
     button("Показать заказы").click();
     await settle();
     const rows = host.querySelectorAll(".kit-row:not(.kit-row-head)");
     expect(rows).toHaveLength(3);
-    expect(rows[0].querySelector("img").getAttribute("src")).toBe("/api/files/f26234883/preview?size=thumbnail");
+    expect(rows[0].querySelector(".kit-thumb img").getAttribute("src")).toBe("/api/files/f26234883/preview?size=thumbnail");
     expect(rows[0].textContent).toContain("3/5");
     expect(rows[0].querySelector(".kit-issue").className).toContain("issue-error");
     expect(rows[1].textContent).toContain("главный");
+    // Крупные превью не загружаются, пока заказ не раскрыт.
+    expect(host.querySelector(".kit-full")).toBeNull();
+    expect(host.querySelector(".preview-pair")).toBeNull();
 
     rows[0].click();
     await nextTick();
-    const detail = host.querySelector(".kit-detail");
-    expect(detail.textContent).toContain("позиция 3 из 5");
-    expect(detail.textContent).toContain("Прохання перевірити прізвища");
-    expect(detail.querySelector(".preview-pair")).not.toBeNull();
+    const full = host.querySelectorAll(".kit-full");
+    expect(full).toHaveLength(1);
+    expect(full[0].previousElementSibling.dataset.order).toBe("36056:26234883");
+    const card = full[0].querySelector(".order-card.order-card-wide");
+    expect(card.querySelector("h3").textContent).toContain("26234883");
+    expect(card.querySelector("[data-testid=customer-comment]").textContent).toContain("Прохання перевірити прізвища");
+    expect(card.querySelector(".preview-pair")).not.toBeNull();
+    expect(host.querySelectorAll(".preview-pair")).toHaveLength(1);
+    expect(host.querySelector(".kit-detail")).toBeNull();
+    expect(button("Полная карточка")).toBeUndefined();
+
+    // Другая строка: открыта только её карточка.
+    rows[1].click();
+    await nextTick();
+    expect(host.querySelectorAll(".kit-full .order-card")).toHaveLength(1);
+    expect(host.querySelector(".kit-full").previousElementSibling.dataset.order).toBe("36056:26234881");
+
+    // Повторный щелчок по строке сворачивает.
+    rows[1].click();
+    await nextTick();
+    expect(host.querySelector(".kit-full")).toBeNull();
   });
 
-  it("«Просмотрен → следующий» saves the review and opens the next unreviewed order", async () => {
+  it("collapses the opened order with its close control", async () => {
     const { kits } = await mount();
+    button("Показать заказы").click();
+    await settle();
+    host.querySelector(".kit-row[data-order='36056:26234882']").click();
+    await nextTick();
+    host.querySelector(".kit-full-close").click();
+    await nextTick();
+    expect(host.querySelector(".kit-full")).toBeNull();
+    expect(kits.viewOf(MAIN).expandedId).toBeNull();
+  });
+
+  it("wires the opened OrderCard to the checks store like a single order card", async () => {
+    const { checks, kits } = await mount();
+    button("Показать заказы").click();
+    await settle();
+    host.querySelector(".kit-row[data-order='36056:26234881']").click();
+    await nextTick();
+    const card = host.querySelector(".kit-full .order-card");
+    card.querySelector(".select-order input").click();
+    await nextTick();
+    expect(checks.selected).toEqual(["aggregate:36056:26234881"]);
+    // Выбор в карточке и в строке таблицы — одно и то же.
+    expect(host.querySelector(".kit-row[data-order='36056:26234881'] input").checked).toBe(true);
+    expect(card.classList.contains("selected")).toBe(true);
+
+    // Решение по коррекции перечитывает и страницу комплекта, где показан заказ.
+    vi.spyOn(api, "correction").mockResolvedValue({});
+    vi.spyOn(checks, "resync").mockResolvedValue();
+    const refresh = vi.spyOn(kits, "scheduleRefresh").mockImplementation(() => {});
+    await checks.decide({ aggregate_id: "36056:26234881" }, "accept");
+    expect(api.correction).toHaveBeenCalledWith("run-1", "36056:26234881", { decision: "accept" });
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it("shows the failed action result of a kit order inside its opened card", async () => {
+    const { checks } = await mount();
+    checks.actionResults["aggregate:36056:26234883"] = { order_id: "26234883", status: "error", message: "Не найдено сформированное превью" };
+    button("Показать заказы").click();
+    await settle();
+    expect(host.querySelector(".kit-row-result").textContent).toBe("Не найдено сформированное превью");
+    host.querySelector(".kit-row[data-order='36056:26234883']").click();
+    await nextTick();
+    expect(host.querySelector(".kit-full .action-result").textContent).toBe("Не найдено сформированное превью");
+  });
+
+  it("has no review marks: no progress, no «Не просмотрены» chip, no review buttons", async () => {
+    await mount();
     button("Показать заказы").click();
     await settle();
     host.querySelector(".kit-row:not(.kit-row-head)").click();
     await nextTick();
-    host.querySelector("[data-action=review-next]").click();
-    await settle();
-    expect(api.setReview).toHaveBeenCalledWith("run-1", ["36056:26234883"], true);
-    expect(kits.viewOf(MAIN).expandedId).toBe("36056:26234881");
-    expect(host.querySelector(".kit-row.open").dataset.order).toBe("36056:26234881");
-    expect(host.textContent).toContain("Просмотрено 1/3");
-    expect(host.querySelector(".kit-row[data-order='36056:26234883'] .kit-review").textContent).toContain("просмотрен");
+    expect(host.textContent).not.toMatch(/[Пп]росмотрен|Просмотр|Отметить выбранные/);
+    expect(host.querySelector(".kit-progress, .kit-review, [data-action=review-next], [data-action=review-page]")).toBeNull();
+    expect([...host.querySelectorAll(".kit-chip")].map((chip) => chip.textContent)).toEqual(["Все3", "Ошибки1"]);
   });
 
-  it("«Страница просмотрена» marks every row of the page", async () => {
-    await mount();
-    button("Показать заказы").click();
-    await settle();
-    host.querySelector("[data-action=review-page]").click();
-    await settle();
-    expect(api.setReview).toHaveBeenCalledWith("run-1", ["36056:26234883", "36056:26234881", "36056:26234882"], true);
-    expect(host.textContent).toContain("Просмотрено 3/3");
-    expect(host.querySelector("[data-action=review-page]").disabled).toBe(true);
+  it("shows face and back thumbnails side by side in large square boxes without cropping", async () => {
+    ORDERS[1].files.push({ id: "b26234881", side: "back", filename: "(36056-26234881)_back.pdf", thumbnail_url: "/api/files/b26234881/preview?size=thumbnail" });
+    try {
+      await mount();
+      button("Показать заказы").click();
+      await settle();
+      const thumbs = host.querySelectorAll(".kit-row[data-order='36056:26234881'] .kit-thumbs > .kit-thumb");
+      expect(thumbs).toHaveLength(2);
+      expect([...thumbs].map((thumb) => thumb.querySelector("img").alt)).toEqual(["face: 26234881", "back: 26234881"]);
+    } finally {
+      ORDERS[1].files.pop();
+    }
+    const css = readFileSync("src/components/KitCard.vue", "utf8");
+    const px = Number(css.match(/\.kit-table\{--kit-thumb:(\d+)px/)[1]);
+    expect(px).toBeGreaterThanOrEqual(72);
+    expect(css).toMatch(/\.kit-thumb\{[^}]*width:var\(--kit-thumb\);height:var\(--kit-thumb\)/);
+    expect(css).toMatch(/\.kit-thumb img\{[^}]*width:var\(--kit-thumb\);height:var\(--kit-thumb\);[^}]*object-fit:contain/);
   });
 
   it("assigns the kit comment to all members and clears it", async () => {
