@@ -94,12 +94,12 @@ def test_ramp_does_not_hide_a_real_low_dpi_image_next_to_it(tmp_path):
     ramp = ramp_pdf(tmp_path / "ramp.pdf")
     # добавить настоящую картинку 100 ppi на ту же страницу
     with pymupdf.open(str(ramp)) as document:
-        pixmap = pymupdf.Pixmap(pymupdf.csCMYK, pymupdf.IRect(0, 0, 100, 100), False)
+        pixmap = pymupdf.Pixmap(pymupdf.csCMYK, pymupdf.IRect(0, 0, 417, 417), False)
         pixmap.clear_with(10)
-        document[0].insert_image(pymupdf.Rect(0, 0, 72, 72), pixmap=pixmap)
+        document[0].insert_image(pymupdf.Rect(0, 0, 300, 300), pixmap=pixmap)
         document.save(str(tmp_path / "both.pdf"))
     check = check_of(tmp_path, tmp_path / "both.pdf")
-    assert len(dpi_errors(check)) == 1 and "100.0" in dpi_errors(check)[0]
+    assert len(dpi_errors(check)) == 1 and "100.1" in dpi_errors(check)[0]
 
 
 def test_rotated_90_image_uses_matrix_not_bbox(tmp_path):
@@ -118,9 +118,20 @@ def test_rotated_90_image_uses_matrix_not_bbox(tmp_path):
 
 
 def test_real_100_ppi_image_still_fails_with_unchanged_message(tmp_path):
-    pdf = raster_pdf(tmp_path / "low.pdf", px=100, rect=(0, 0, 72, 72))
+    pdf = raster_pdf(tmp_path / "low.pdf", px=417, rect=(0, 0, 300, 300))
     errors = dpi_errors(check_of(tmp_path, pdf))
-    assert errors == ["PDF страница 1: effective DPI 100.0; требуется не менее 250"]
+    assert errors == ["PDF страница 1: effective DPI 100.1; требуется не менее 250"]
+
+
+def test_small_low_dpi_image_is_not_an_error(tmp_path):
+    # 200×200 pt = 33% страницы: меньше порога 50% — не ошибка.
+    pdf = raster_pdf(tmp_path / "small.pdf", px=278, rect=(0, 0, 200, 200))
+    assert dpi_errors(check_of(tmp_path, pdf)) == []
+
+
+def test_full_page_low_dpi_image_is_always_an_error(tmp_path):
+    pdf = raster_pdf(tmp_path / "full.pdf", px=100, rect=(0, 0, 300, 400))
+    assert len(dpi_errors(check_of(tmp_path, pdf))) == 1
 
 
 def test_image_fully_off_page_is_not_checked(tmp_path):
@@ -131,7 +142,7 @@ def test_image_fully_off_page_is_not_checked(tmp_path):
 
 
 def test_partially_visible_image_is_still_checked(tmp_path):
-    pdf = raster_pdf(tmp_path / "edge.pdf", px=50, rect=(250, 350, 322, 422))
+    pdf = raster_pdf(tmp_path / "edge.pdf", px=50, rect=(0, 100, 400, 550))
     _, image = only_image(pdf)
     assert image.visible
     assert len(dpi_errors(check_of(tmp_path, pdf))) == 1

@@ -16,7 +16,7 @@ if TYPE_CHECKING:  # services.__init__ imports this module; avoid a cycle
     from services.callas import CallasClient
 
 from core.inspector import inspect_file, inspect_raster
-from core.pdf_inspector import MAX_SUPPORTED_PAGES, inspect_pdf, pages_text
+from core.pdf_inspector import MAX_SUPPORTED_PAGES, inspect_pdf, pages_text, union_area_share
 from core.pdf_exporter import convert_image_to_pdf
 from core.preview_cache import preview_extension
 from core.preview_generator import generate_preview
@@ -803,18 +803,34 @@ class BatchProcessor:
                     scopes,
                 )
 
+            # Низкое разрешение — ошибка, только если такие растры вместе занимают заметную
+            # часть страницы: мелкие встроенные картинки дают ложные срабатывания, а растр
+            # на всю страницу блокируется всегда (рамка — верхняя оценка площади).
+            low_images = [
+                image for image in page.images
+                if (dpis := [
+                    dpi for dpi in (image.effective_dpi_x, image.effective_dpi_y)
+                    if dpi is not None and getattr(image, "counts_for_resolution", True)
+                ]) and min(dpis) + DPI_EPSILON < self.min_dpi
+            ]
+            try:
+                low_share = (
+                    union_area_share([image.bbox for image in low_images], tuple(page.mediabox))
+                    if low_images else 0.0
+                )
+            except (AttributeError, TypeError, ValueError):
+                low_share = 1.0  # площадь неизвестна — блокируем, как раньше
+            low_is_error = low_share >= self.profile.low_dpi_min_area_share
             for image in page.images:
-                # Градиентная «лесенка» (1 px по оси) и картинка целиком за краем страницы
-                # разрешения не имеют; цвет таких изображений проверяется ниже как обычно.
                 dpi_values = [
                     dpi for dpi in (image.effective_dpi_x, image.effective_dpi_y)
                     if dpi is not None and getattr(image, "counts_for_resolution", True)
                 ]
-                # Effective DPI is calculated from PDF points and therefore
-                # can be 299.99999999999994 for an exact 300 DPI placement.
-                # Treat that floating-point noise as the configured boundary,
-                # while still rejecting a materially lower resolution.
-                if dpi_values and min(dpi_values) + DPI_EPSILON < self.min_dpi:
+                # DPI из точек PDF бывает 299.99999999999994 при точных 300: шум = граница.
+                if (
+                    low_is_error and dpi_values
+                    and min(dpi_values) + DPI_EPSILON < self.min_dpi
+                ):
                     _report(
                         check, "pdf_effective_dpi", "error",
                         f"PDF страница {page.page_number}: effective DPI "

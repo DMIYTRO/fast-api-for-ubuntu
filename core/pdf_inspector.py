@@ -66,6 +66,43 @@ class PdfImageInfo:
         return self.visible and not self.is_gradient_ramp
 
 
+def union_area_share(
+    boxes: "list[tuple[float, float, float, float]]",
+    page_rect: tuple[float, float, float, float],
+) -> float:
+    """Доля страницы, закрытая объединением прямоугольников (обрезаются по странице)."""
+    px0, py0, px1, py1 = page_rect
+    page_area = (px1 - px0) * (py1 - py0)
+    if page_area <= 0:
+        return 1.0
+    clipped = [
+        (max(b[0], px0), max(b[1], py0), min(b[2], px1), min(b[3], py1)) for b in boxes
+    ]
+    clipped = [b for b in clipped if b[2] > b[0] and b[3] > b[1]]
+    if not clipped:
+        return 0.0
+    xs = sorted({v for b in clipped for v in (b[0], b[2])})
+    covered = 0.0
+    for left, right in zip(xs, xs[1:]):
+        spans = sorted(
+            (b[1], b[3]) for b in clipped if b[0] <= left and b[2] >= right
+        )
+        top = bottom = None
+        length = 0.0
+        for start, end in spans:
+            if top is None:
+                top, bottom = start, end
+            elif start > bottom:
+                length += bottom - top
+                top, bottom = start, end
+            else:
+                bottom = max(bottom, end)
+        if top is not None:
+            length += bottom - top
+        covered += length * (right - left)
+    return min(1.0, covered / page_area)
+
+
 @dataclass(frozen=True)
 class PdfPageInfo:
     page_number: int
