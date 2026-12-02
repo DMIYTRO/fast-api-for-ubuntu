@@ -128,6 +128,30 @@ describe("KitCard", () => {
     expect(host.querySelector(".kit-full")).toBeNull();
   });
 
+  it("scrolls the opened order into view and moves focus to its card", async () => {
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    try {
+      await mount();
+      button("Показать заказы").click();
+      await settle();
+      const row = host.querySelector(".kit-row[data-order='36056:26234882']");
+      row.click();
+      await settle();
+      expect(scroll).toHaveBeenCalledTimes(1);
+      expect(scroll.mock.contexts[0]).toBe(row);
+      expect(scroll.mock.calls[0][0]).toMatchObject({ block: "start" });
+      expect(document.activeElement).toBe(host.querySelector(".kit-full"));
+
+      // Сворачивание не прокручивает экран.
+      host.querySelector(".kit-full-close").click();
+      await settle();
+      expect(scroll).toHaveBeenCalledTimes(1);
+    } finally {
+      delete Element.prototype.scrollIntoView;
+    }
+  });
+
   it("collapses the opened order with its close control", async () => {
     const { kits } = await mount();
     button("Показать заказы").click();
