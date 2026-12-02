@@ -16,7 +16,7 @@ import { actionResultView } from "./actionResult.js";
 // Колонка «Норма» в таблице параметров пока скрыта; вернуть — поставить true.
 const SHOW_NORM = false;
 import InkCoverage from "./InkCoverage.vue";
-import { availableFixes, checkPolicyBadge, disabledFixes, fontLabel, fontsInfo, iccOff, isOverprintGroup, recommendedFixes, sizeFixBadge, visiblePrepressNotices } from "./prepress.js";
+import { availableFixes, checkPolicyBadge, disabledFixes, dpiDownsampleBadge, fontLabel, fontsInfo, iccOff, isOverprintGroup, recommendedFixes, sizeFixBadge, visiblePrepressNotices } from "./prepress.js";
 import { inkCoverageFlagLabel, inkCoverageMainFlag, inkCoverageTitle } from "./inkCoverage.js";
 import { AXIS_LABELS, FOLD_TYPE_LABELS, FOLD_TYPE_VALUES, SOURCE_LABELS } from "./foldLayout.js";
 
@@ -98,6 +98,7 @@ const rgbConvertedTitle = computed(() => {
 });
 const iccOffTitle = computed(() => iccOff(props.order));
 const sizeBadge = computed(() => sizeFixBadge(props.order));
+const dpiBadge = computed(() => dpiDownsampleBadge(props.order));
 // Комплект Sborka: возврат любого его заказа возвращает весь комплект через главный заказ.
 const kit = computed(() => {
   const value = props.order.kit;
@@ -353,6 +354,7 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
         <span v-if="policyBadge" class="check-policy-indicator" :class="`policy-${policyBadge.key}`" :title="policyBadge.title" :aria-label="policyBadge.title">{{ policyBadge.label }}</span>
         <span v-if="kit" class="kit-indicator" :title="kitTitle" :aria-label="kitTitle">Комплект {{ kit.position }}/{{ kit.size }}<template v-if="kit.position !== 1"> · {{ kit.main_id }}</template></span>
         <span v-if="sizeBadge" class="callas-source-fix-indicator size-fix-indicator" :title="sizeBadge.title" :aria-label="sizeBadge.title">{{ sizeBadge.label }}</span>
+        <span v-if="dpiBadge" class="callas-source-fix-indicator size-fix-indicator dpi-downsample-indicator" data-testid="dpi-downsample-indicator" :title="dpiBadge.title" :aria-label="dpiBadge.title">{{ dpiBadge.label }}</span>
         <span v-if="sideRotation" class="tiff-flatten-indicator side-rotation-indicator" data-testid="side-rotation-indicator" :title="sideRotation.title" :aria-label="sideRotation.title">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" /></svg>
           {{ sideRotation.label }}

@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import fitz
 import pytest
 
+from core import fix_compare
 from core.fix_compare import build_fix_comparison
 from processing.batch_processor import CHECK_SCOPES, BatchProcessor
 from processing.models import FileCheck
@@ -257,6 +258,35 @@ def test_compare_measures_change_strictly_inside_the_trim(tmp_path):
     assert changed["trim_changed_percent"] > 0.5
     ok, reasons = bleed_only_verdict({**changed, "plan_key": "size_correction"}, format_mm=(97, 97), bleed_mm=2)
     assert not ok and any("внутри формата" in reason for reason in reasons)
+
+
+def _grid_layer(width: int, height: int, *, line_gray: tuple[int, int], phase: int, drop_rows: int = 0):
+    """Холст с сеткой тонких линий: ``line_gray`` — яркость двух соседних пикселей линии."""
+    rgb = bytearray(b"\xff" * (width * height * 3))
+    for x in range(10, width - 10, 12):
+        for y in range(10, height - 10 - drop_rows):
+            for offset, gray in enumerate(line_gray):
+                i = (y * width + x + phase + offset) * 3
+                rgb[i:i + 3] = bytes([gray] * 3)
+    box = (0, 0, width, height)
+    return fix_compare._Layer(rgb, bytearray(b"\xff" * (width * height)), box, box, width, height)
+
+
+def test_hairline_grid_phase_shift_is_not_a_change_inside_the_trim():
+    """Заказ 26306196: сетка тонких линий, макет не двигался, меняется лишь сглаживание."""
+    original = _grid_layer(300, 200, line_gray=(90, 255), phase=0)
+    # та же линия при другой субпиксельной фазе: масса линии размазана по двум пикселям
+    for gray in ((172, 172), (130, 215), (215, 130)):
+        shifted = _grid_layer(300, 200, line_gray=gray, phase=0)
+        assert fix_compare._measure_trim_difference(original, shifted) <= 0.5, gray
+
+
+def test_removed_or_moved_objects_inside_the_trim_still_count():
+    original = _grid_layer(300, 200, line_gray=(0, 0), phase=0)
+    # половина линий пропала
+    assert fix_compare._measure_trim_difference(original, _grid_layer(300, 200, line_gray=(0, 0), phase=0, drop_rows=100)) > 0.5
+    # линии сдвинуты на 4 px
+    assert fix_compare._measure_trim_difference(original, _grid_layer(300, 200, line_gray=(0, 0), phase=4)) > 0.5
 
 
 def test_execute_writes_bleed_only_into_state_and_payload(tmp_path):

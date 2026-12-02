@@ -5,6 +5,7 @@ import { applyRunFileProgressEvent, createRunFileProgress } from "./runFileProgr
 import { orderIdentity, sameOrderIdentity } from "./orderIdentity.js";
 import { clearReturnDraft, defaultReturnComment } from "./returnDrafts.js";
 import { useKitsStore } from "./kits.js";
+import { kitIncompletePromptFor } from "./printSummary.js";
 
 const list = (data) => Array.isArray(data) ? data : (data?.items || data?.orders || []);
 const running = (status) => ["queued", "running", "waiting_confirmation", "cancelling"].includes(status);
@@ -47,7 +48,8 @@ export const isOrderPrintable = (order) => {
 export const needsForcedBuild = (order) => (order?.print_blockers || []).some((item) => item.code === "forced_print_build");
 // Красный заказ с готовым итоговым PDF: печать только после явного подтверждения оператора.
 export const isOrderForcePrintable = (order) => {
-  if (order?.status !== "error" || order?.print_mode !== "forced") return false;
+  // Красный заказ, а также жёлтый с диагностическим PDF и ошибками, принимаемыми под ответственность.
+  if (!["error", ...sendableStatuses].includes(order?.status) || order?.print_mode !== "forced") return false;
   const blockers = order.print_blockers || [];
   if (!blockers.length || blockers.some((item) => item.kind !== "confirm")) return false;
   // PitStop диагностического PDF не нужен: собранный при печати PDF проверяется заново.
@@ -101,6 +103,10 @@ export const useChecksStore = defineStore("checks", {
     runSelectionSequence: 0, runResyncSequence: 0,
     runKits: {}, runKitsLoadedAt: {},
     events: [], drawerOpen: false, stopEvents: null, actionResults: {}, returnComments: {}, returnDesign: {}, conflictPrompt: null,
+    // «В печать» неполного комплекта ждёт подтверждения: { kits, orders, confirmFailed }.
+    kitIncompletePrompt: null,
+    // Сводка последнего «В печать»: запрошено, отправлено, в папке Print, не отправлено.
+    lastPrintSummary: null,
   }),
   getters: {
     filteredOrders(state) {
@@ -500,12 +506,16 @@ export const useChecksStore = defineStore("checks", {
       // Заказ комплекта показан в карточке комплекта: перечитать её страницу.
       useKitsStore().scheduleRefresh();
     },
-    async act(action, comment, conflictStrategy = "replace", confirmFailed = false) {
-      const selectedOrders = this.selectedOrders;
-      if (action === "force-print" || (action === "print" && !this.canPrint)) {
+    // options.orders — повторная отправка заказов из подтверждения неполного комплекта
+    // (их выбор уже снят); options.confirmIncompleteKit — оператор подтвердил печать без
+    // недостающих заказов комплекта.
+    async act(action, comment, conflictStrategy = "replace", confirmFailed = false, options = {}) {
+      const retry = Array.isArray(options.orders);
+      const selectedOrders = retry ? options.orders : this.selectedOrders;
+      if (!retry && (action === "force-print" || (action === "print" && !this.canPrint))) {
         throw new Error((this.selectedOrders.some((order) => (order.print_blockers || []).length) && this.printBlockReason) || "В печать можно отправить только заказы, прошедшие все обязательные проверки.");
       }
-      const forcedSelected = action === "print" && this.printNeedsConfirmation;
+      const forcedSelected = action === "print" && (retry ? Boolean(confirmFailed) : this.printNeedsConfirmation);
       if (forcedSelected && !confirmFailed) {
         throw new Error("Заказ с ошибками: отправка в печать требует подтверждения оператора.");
       }
@@ -518,6 +528,7 @@ export const useChecksStore = defineStore("checks", {
           run_id,
           conflict_strategy: conflictStrategy,
           confirm_failed_processing: forcedSelected,
+          confirm_incomplete_kit: Boolean(options.confirmIncompleteKit),
         })]
         : (await Promise.all(rejectGroups(selectedOrders).map(async (group) => {
           // Заказы одного комплекта — по очереди, главный первым: Sborka возвращает
@@ -537,6 +548,7 @@ export const useChecksStore = defineStore("checks", {
           return groupResponses;
         }))).flat();
       const result = responses.flatMap((response) => list(response));
+      if (isPrint) this.lastPrintSummary = responses[0]?.print_summary || null;
       const resultIdentity = (item) => {
         const direct = orderIdentity(item);
         if (direct && !direct.startsWith("legacy:")) return direct;
@@ -564,6 +576,7 @@ export const useChecksStore = defineStore("checks", {
         return result;
       }
       this.conflictPrompt = null;
+      this.kitIncompletePrompt = isPrint ? kitIncompletePromptFor(result, selectedOrders, resultIdentity, forcedSelected) : null;
       const completedIds = new Set(result
         .filter((item) => item.status === "prepared")
         .map(resultIdentity));

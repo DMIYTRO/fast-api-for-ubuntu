@@ -204,23 +204,26 @@ class PrintBuildWorkflowTests(forced.ForcedPrintWorkflowTests):
         self.assertEqual((order["status"], order["current_pdf_revision"]), ("accepted_for_print", 2))
         self.assertEqual(self.sent, ["26252239"])
 
-    def test_diagnostic_order_with_wrong_pdf_size_is_red_and_blocked(self):
+    def test_diagnostic_order_with_wrong_pdf_size_needs_confirmation_and_is_built_as_is(self):
+        # Неверный размер больше не запрещает печать: окно подтверждения с текстом ошибки,
+        # без подтверждения заказ не уходит, с подтверждением PDF собирается как есть.
         make_pdf(self.root / SIZE, dpi=None, size_mm=120.0)
         run_id = self.make_run()
         order = self.orders(run_id)["26252243"]
         self.assertEqual((order["status"], order["pdf_kind"]), ("error", "diagnostic"), order)
         self.assertEqual(order["pitstop"]["verdict"], "passed")
         self.assertEqual(Path(order["pdf_path"]).parent.name, "Failed")
-        self.assertEqual(order["print_mode"], "blocked")
-        self.assertEqual([blocker["code"] for blocker in order["print_blockers"]], ["no_final_pdf"])
-        self.assertFalse(order["print_build"])
+        self.assertEqual(order["print_mode"], "forced")
+        self.assertEqual([blocker["code"] for blocker in order["print_blockers"]], ["forced_print_build"])
+        self.assertIn("размер", order["print_blockers"][0]["message"])
+
+        item = self.print_orders(run_id, "26252243", confirm=False)["26252243"]
+        self.assertEqual((item["status"], item["code"]), ("rejected", "forced_print_confirmation"), item)
+        self.assertEqual(self.sent, [])
 
         item = self.print_orders(run_id, "26252243", confirm=True)["26252243"]
-
-        self.assertEqual(item["status"], "rejected", item)
-        self.assertEqual(self.orders(run_id)["26252243"]["status"], "error")
-        self.assertFalse((self.root / "PDF" / "Print").exists() and any((self.root / "PDF" / "Print").iterdir()))
-        self.assertEqual(self.sent, [])
+        self.assertEqual(item["status"], "prepared", item)
+        self.assertEqual(item["forced_print_build"]["created_by_action"], "forced_print_build")
 
     def test_yellow_production_order_prints_without_a_build(self):
         make_pdf(self.root / GOOD_A, dpi=None)

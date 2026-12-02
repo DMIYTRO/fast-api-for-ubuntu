@@ -401,6 +401,23 @@ describe("checks store", () => {
     expect(store.printNeedsBuild).toBe(false);
   });
 
+  it("asks for a confirmation to build a yellow diagnostic order with a size error", () => {
+    const store = useChecksStore();
+    const message = "Заказ с ошибками: • PDF: размер 109.0x152.0 мм; ожидается 74.0x104.0 мм. Будет собран итоговый PDF как есть, без масштабирования, и отправлен в печать под вашу ответственность.";
+    const yellow = {
+      order_id: "26298071", status: "warning", print_mode: "forced", pdf_kind: "diagnostic", print_build: true,
+      current_pdf_revision: 1, pitstop: { execution_status: "completed", verdict: "passed", checked_revision: 1 },
+      print_blockers: [{ kind: "confirm", code: "forced_print_build", message }],
+    };
+    store.orders = [yellow];
+    store.selected = [orderIdentity(yellow)];
+    expect(isOrderPrintable(yellow)).toBe(false);
+    expect(isOrderForcePrintable(yellow)).toBe(true);
+    expect(store.canPrint).toBe(true);
+    expect(store.printNeedsConfirmation).toBe(true);
+    expect(store.printConfirmMessages).toEqual([message]);
+  });
+
   it("shows the build state for a yellow diagnostic order without a confirmation", () => {
     const store = useChecksStore();
     const yellow = {
@@ -657,7 +674,7 @@ describe("checks store", () => {
     await store.act("print", "");
 
     expect(print).toHaveBeenCalledWith({
-      order_ids: ["client-a:100", "client-b:100"], run_id: "run-1", conflict_strategy: "replace", confirm_failed_processing: false,
+      order_ids: ["client-a:100", "client-b:100"], run_id: "run-1", conflict_strategy: "replace", confirm_failed_processing: false, confirm_incomplete_kit: false,
     });
   });
 
@@ -708,8 +725,44 @@ describe("checks store", () => {
     await store.act("print", "", "fail", true);
 
     expect(print).toHaveBeenCalledWith({
-      order_ids: ["100"], run_id: "run-1", conflict_strategy: "fail", confirm_failed_processing: true,
+      order_ids: ["100"], run_id: "run-1", conflict_strategy: "fail", confirm_failed_processing: true, confirm_incomplete_kit: false,
     });
+  });
+
+  it("asks to confirm an incomplete kit and resends only its orders with the confirmation", async () => {
+    const store = useChecksStore();
+    store.activeRun = { id: "run-1" };
+    const kit = { main_id: "26297802", size: 7 };
+    store.orders = [
+      { aggregate_id: "18930:26297802", order_id: "26297802", status: "passed", kit: { ...kit, position: 1 } },
+      { aggregate_id: "1:500", order_id: "500", status: "passed" },
+    ];
+    store.selected = store.orders.map(orderIdentity);
+    const info = { main_id: "26297802", size: 7, missing_ids: ["26297803", "26297804", "26297808"] };
+    const print = vi.spyOn(api, "preparePrint")
+      .mockResolvedValueOnce({
+        items: [
+          { order_id: "500", status: "prepared", print_verified: true },
+          { order_id: "26297802", status: "rejected", code: "kit_incomplete", message: "Комплект неполный", kit_incomplete: info },
+        ],
+        print_summary: { requested: 2, sent: 1, in_print: 1, missing: [], already_sent: [], not_sent: [{ order_id: "26297802", code: "kit_incomplete" }] },
+      })
+      .mockResolvedValueOnce({
+        items: [{ order_id: "26297802", status: "prepared", print_verified: true }],
+        print_summary: { requested: 1, sent: 1, in_print: 1, missing: [], already_sent: [], not_sent: [] },
+      });
+    vi.spyOn(api, "orders").mockResolvedValue({ items: [] });
+
+    await store.act("print", "");
+
+    expect(store.kitIncompletePrompt.kits).toEqual([{ main_id: "26297802", size: 7, present: 4, missing_ids: info.missing_ids }]);
+    expect(store.kitIncompletePrompt.orders.map((order) => order.order_id)).toEqual(["26297802"]);
+
+    await store.act("print", "", "replace", false, { orders: store.kitIncompletePrompt.orders, confirmIncompleteKit: true });
+
+    expect(print).toHaveBeenLastCalledWith(expect.objectContaining({ order_ids: ["18930:26297802"], confirm_incomplete_kit: true }));
+    expect(store.kitIncompletePrompt).toBeNull();
+    expect(store.lastPrintSummary.in_print).toBe(1);
   });
 });
 

@@ -49,3 +49,4 @@ class OrderActionRequest(BaseModel):
     design_cost: str = "0"
     conflict_strategy: Literal["fail", "replace", "rename"] = "replace"
     confirm_failed_processing: bool = False
+    confirm_incomplete_kit: bool = False

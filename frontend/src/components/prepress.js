@@ -112,6 +112,22 @@ export function sizeFixBadge(order) {
   return { label, title: parts.join("; ") };
 }
 
+// Значок «DPI ↓»: высокое разрешение растра автоматически уменьшено при сборке PDF.
+// Это не замечание (заказ остаётся зелёным, 26297631), поэтому видно только значком,
+// в параметрах файла («Уменьшено с N DPI») и в журнале (auto:dpi_downsample).
+export function dpiDownsampleBadge(order) {
+  const files = (order?.files || order?.file_results || []).filter((file) => Number(file?.downsampled_from_dpi) > 0);
+  if (!files.length) return null;
+  const parts = files.map((file) => {
+    const action = (file.processing_actions || []).find((item) => item?.kind === "dpi_downsample");
+    const target = Number(action?.target_dpi) > 0 ? Math.round(Number(action.target_dpi)) : null;
+    return `${fileName(file)}: ${Math.round(Number(file.downsampled_from_dpi))} → ${target ?? "?"} DPI`;
+  });
+  const targets = new Set(files.map((file) => (file.processing_actions || []).find((item) => item?.kind === "dpi_downsample")?.target_dpi).filter(Boolean).map((value) => Math.round(Number(value))));
+  const label = targets.size === 1 ? `DPI ↓${[...targets][0]}` : "DPI ↓";
+  return { label, title: `Высокое разрешение уменьшено автоматически при сборке PDF — ${parts.join("; ")}` };
+}
+
 // Значок «ICC off»: бэкенд ставит icc_removed только если ICC/выходной профиль был и из результата
 // исчез. Неудавшаяся конвертация оставляет PDF как был, поэтому для неё значка нет.
 export function iccOff(order) {
