@@ -24,7 +24,7 @@ from pathlib import Path
 import stat as stat_module
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 import uuid
 
 
@@ -66,6 +66,13 @@ DEFAULT_ROUTE_SOURCES = (
     ("Auto", ("WORK/offset/ORDER/Auto", "WORK/digital/ORDER/Auto"), ""),
     ("CorelDRAW", ("WORK/digital/ORDER/CorelDRAW", "WORK/offset/ORDER/CorelDRAW"), "CorelDRAW"),
 )
+DIGITAL_AUTO = Path("WORK/digital/ORDER/Auto")
+DIVERSION_REASONS = {
+    "rework": "Доработка макета",
+    "postpress": "Постработы кроме ламинации",
+    "rework_and_postpress": "Доработка макета и постработы кроме ламинации",
+}
+OrderInfoFetcher = Callable[[Sequence[str]], list[dict[str, Any]]]
 
 
 # --------------------------------------------------------------------------- config
@@ -90,6 +97,10 @@ class FetchConfig:
     # Окно стабильности: последний stat исходника — не раньше, чем через столько секунд
     # после stat сканирования (атрибуты CIFS кэшируются, дописываемый файл иначе не виден).
     stable_seconds: float = 2.0
+    digital_auto_source: Path | None = None
+    exclude_rework: bool = False
+    exclude_postpress: bool = False
+    order_info_fetcher: OrderInfoFetcher | None = None
 
 
 class FetchConfigError(ValueError):
@@ -153,7 +164,9 @@ def _route_label(sources: tuple[str, ...], destination: str) -> str:
     return Path(destination).name or str(destination)
 
 
-def fetch_config_from_settings(settings: Any) -> FetchConfig:
+def fetch_config_from_settings(
+    settings: Any, *, order_info_fetcher: OrderInfoFetcher | None = None
+) -> FetchConfig:
     """Конфиг из ``Settings``; назначение вне ``allowed_roots`` — ``FetchConfigError``."""
     routes_error = getattr(settings, "fetch_routes_error", "")
     if routes_error:
@@ -200,6 +213,10 @@ def fetch_config_from_settings(settings: Any) -> FetchConfig:
         require_mount_root=source_root if getattr(settings, "fetch_require_mount", True) else None,
         log_path=Path(log_path),
         stable_seconds=max(0.0, float(getattr(settings, "fetch_stable_seconds", 2.0))),
+        digital_auto_source=source_root / DIGITAL_AUTO,
+        exclude_rework=getattr(settings, "fetch_exclude_rework", False),
+        exclude_postpress=getattr(settings, "fetch_exclude_postpress", False),
+        order_info_fetcher=order_info_fetcher,
     )
 
 
@@ -235,6 +252,7 @@ class FetchResult:
     source_errors: list[dict] = field(default_factory=list)
     duration_seconds: float = 0.0
     total_bytes: int = 0  # перенесено/скопировано по сети байт
+    diverted: list[FetchItem] = field(default_factory=list)
 
     @property
     def bytes_per_second(self) -> float:
@@ -244,6 +262,7 @@ class FetchResult:
         return {
             "moved": [item.as_dict() for item in self.moved],
             "copied": [item.as_dict() for item in self.copied],
+            "diverted": [item.as_dict() for item in self.diverted],
             "skipped": [item.as_dict() for item in self.skipped],
             "failed": [item.as_dict() for item in self.failed],
             "source_errors": [dict(item) for item in self.source_errors],
@@ -510,6 +529,8 @@ class _Task:
     size: int
     mtime_ns: int
     scanned_at: float = field(default_factory=time.monotonic)  # monotonic-время stat сканирования
+    diversion: str = ""
+    alternate_destination: Path | None = None
 
     @property
     def name(self) -> str:
@@ -536,6 +557,7 @@ class FetchPlan:
                     "destination": str(task.destination),
                     "size": task.size,
                     "label": task.route.label,
+                    **({"reason": DIVERSION_REASONS[task.diversion]} if task.diversion else {}),
                 }
                 for task in self.tasks
             ],
@@ -576,6 +598,8 @@ def scan_fetch(
     cancel = cancel or threading.Event()
     plan = FetchPlan()
     now = time.time() if now is None else now
+    if config.mode != MODE_MOVE and (config.exclude_rework or config.exclude_postpress):
+        raise FetchConfigError("Исключение заказов доступно только в режиме переноса (move)")
     mount_root = config.require_mount_root
     mount_ok = None if mount_root is None else os.path.ismount(mount_root)
     for route in config.routes:
@@ -627,8 +651,54 @@ def scan_fetch(
             if route_errors:
                 logger.error("job=%s ROUTE_UNAVAILABLE %s: ни один источник не прочитан", job, route.label)
         plan.source_errors.extend(route_errors)
+    if not cancel.is_set() and (config.exclude_rework or config.exclude_postpress):
+        _route_digital_orders(plan, config, job)
     _warn_cross_destination(plan, config, job)
     return plan
+
+
+def _route_digital_orders(plan: FetchPlan, config: FetchConfig, job: str) -> None:
+    from services.order_fetch_policy import classify_fetch_files
+
+    source = config.digital_auto_source
+    candidates = [task for task in plan.tasks if task.source.parent == source]
+    if not candidates or source is None:
+        return
+    other = source.with_name("Other")
+    decisions = {}
+    if config.order_info_fetcher is not None:
+        decisions = classify_fetch_files(
+            [task.name for task in candidates],
+            config.order_info_fetcher,
+            exclude_rework=config.exclude_rework,
+            exclude_postpress=config.exclude_postpress,
+        )
+    kept: list[_Task] = []
+    other_available = not any(decisions.values()) or (other.is_dir() and not other.is_symlink())
+    for task in plan.tasks:
+        if task.source.parent != source:
+            kept.append(task)
+            continue
+        decision = decisions.get(task.name)
+        if decision is None:
+            reason = "Не удалось определить постработы или доработку по данным Сборки — файл оставлен в Auto"
+            code = "order_metadata_unavailable"
+        elif decision and not other_available:
+            reason = f"Папка для исключённых заказов недоступна: {other} — файл оставлен в Auto"
+            code = "other_unavailable"
+        elif decision:
+            task.diversion = decision
+            task.alternate_destination = task.destination
+            task.destination = other / task.name
+            kept.append(task)
+            continue
+        else:
+            task.alternate_destination = other / task.name
+            kept.append(task)
+            continue
+        plan.failed.append(FetchItem(task.name, str(task.source), "", task.size, reason, code))
+        logger.warning("job=%s ROUTING_BLOCKED %s code=%s", job, task.source, code)
+    plan.tasks = kept
 
 
 def _plan_entry(
@@ -709,9 +779,12 @@ def _warn_cross_destination(plan: FetchPlan, config: FetchConfig, job: str) -> N
         except OSError:
             present[folder] = set()
     for task in plan.tasks:
-        present[task.destination.parent].add(task.name.casefold())
+        if not task.diversion:
+            present[task.destination.parent].add(task.name.casefold())
     warned: set[str] = set()
     for task in plan.tasks:
+        if task.diversion:
+            continue
         key = task.name.casefold()
         if key in warned:
             continue
@@ -854,6 +927,17 @@ class _Runner:
                     raise _Cancelled()
                 logger.info("job=%s RETRY %s attempt=%d after %s", self.job, task.source, attempt + 1, last[0])
             try:
+                if task.alternate_destination is not None:
+                    try:
+                        _dst(os.lstat, task.alternate_destination)
+                    except _SideError as exc:
+                        if not isinstance(exc.error, FileNotFoundError):
+                            raise
+                    else:
+                        raise _Outcome(
+                            "failed", "destination_conflict",
+                            f"Файл уже есть в другом назначении: {task.alternate_destination}",
+                        )
                 if os.path.lexists(task.destination):
                     self._handle_existing(task, counted)
                     return
@@ -1035,13 +1119,19 @@ class _Runner:
         error = self._delete_source(task)
         if error is not None:
             reason = f"Не удалось удалить исходник: {error}"
-            self._add("copied", task, reason, "delete_failed")
+            self._add("failed" if task.diversion else "copied", task, reason, "delete_failed")
             if not already:
                 with self.lock:
                     self.result.total_bytes += task.size
             logger.error("job=%s DELETE_FAILED %s: %s", self.job, task.source, error)
             return
-        if already:
+        if task.diversion:
+            self._add("diverted", task, DIVERSION_REASONS[task.diversion], task.diversion)
+            if not already:
+                with self.lock:
+                    self.result.total_bytes += task.size
+            logger.info("job=%s DIVERTED %s reason=%s", self.job, task.name, task.diversion)
+        elif already:
             self._add("moved", task, "Уже был в рабочей папке", "already_present")
             logger.info("job=%s MOVED %s (уже был в рабочей папке)", self.job, task.name)
         else:
@@ -1155,10 +1245,10 @@ def run_fetch(
                     route.destination.mkdir(exist_ok=True)
                 except OSError as exc:
                     logger.warning("job=%s MKDIR_FAILED %s: %s", job, route.destination, exc)
-        cleanup_stale_temps(
-            [route.destination for route in config.routes if route.destination.is_dir()], job=job
-        )
         plan = scan_fetch(config, job=job, cancel=cancel)
+        destinations = {route.destination for route in config.routes}
+        destinations.update(task.destination.parent for task in plan.tasks if task.diversion)
+        cleanup_stale_temps([path for path in destinations if path.is_dir()], job=job)
         runner.result.skipped.extend(plan.skipped)
         runner.result.failed.extend(plan.failed)
         runner.result.source_errors.extend(plan.source_errors)
@@ -1180,9 +1270,9 @@ def run_fetch(
         if state == "done" and cancel.is_set():
             state = "cancelled"
         logger.info(
-            "job=%s DONE state=%s moved=%d copied=%d skipped=%d failed=%d cancelled=%d "
+            "job=%s DONE state=%s moved=%d copied=%d diverted=%d skipped=%d failed=%d cancelled=%d "
             "source_errors=%d bytes=%d %.1fs %s/s",
-            job, state, len(result.moved), len(result.copied), len(result.skipped), len(result.failed),
+            job, state, len(result.moved), len(result.copied), len(result.diverted), len(result.skipped), len(result.failed),
             cancelled, len(result.source_errors), result.total_bytes, result.duration_seconds,
             _mb(result.bytes_per_second),
         )

@@ -36,6 +36,10 @@ const current = computed(() => (orderFetch.running ? (orderFetch.snapshot?.curre
     <template v-if="finished && !orderFetch.error">
       <p v-for="(issue, index) in summary.sourceErrors" :key="`e${index}`" class="order-fetch-source form-error" :title="issue.source">{{ issue.text }}</p>
       <p v-for="(issue, index) in summary.sourceWarnings" :key="`w${index}`" class="order-fetch-source order-fetch-warning muted" :title="issue.source">{{ issue.text }}</p>
+      <details v-if="summary.divertedReasons.length" class="order-fetch-problems order-fetch-diverted">
+        <summary>Перенесено в Other ({{ summary.diverted }})</summary>
+        <ul><li v-for="(reason, index) in summary.divertedReasons" :key="index">{{ reason }}</li></ul>
+      </details>
       <details v-if="summary.problems.length" class="order-fetch-problems">
         <summary>Ошибки и замечания ({{ summary.problems.length }})</summary>
         <ul><li v-for="(problem, index) in summary.problems" :key="index">{{ problem }}</li></ul>

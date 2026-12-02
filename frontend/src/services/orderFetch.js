@@ -60,6 +60,7 @@ export function summarizeFetch(snapshot) {
   const result = snapshot?.result || {};
   const moved = items(result.moved);
   const copied = items(result.copied);
+  const diverted = items(result.diverted);
   const skipped = items(result.skipped);
   const failed = items(result.failed);
   // severity "warning" (например, папки-источника нет на сервере) — неброское предупреждение,
@@ -92,8 +93,10 @@ export function summarizeFetch(snapshot) {
 
   // Скопирован, но исходник не удалён (delete_failed) — копия на месте, причину стоит показать.
   const copiedWithIssue = copied.filter((item) => item?.reason);
+  const divertedWithReason = diverted.filter((item) => item?.reason);
   const parts = [`Перенесено ${moved.length}`];
   if (copied.length) parts.push(`скопировано без удаления исходника ${copied.length}`);
+  if (diverted.length) parts.push(`Перенесено в Other ${diverted.length}`);
   parts.push(skipped.length ? `пропущено ${skipped.length} (${skipBreakdown})` : "пропущено 0");
   parts.push(`ошибки ${failed.length}`);
   // Время и средняя скорость — только если что-то действительно передано.
@@ -105,7 +108,7 @@ export function summarizeFetch(snapshot) {
 
   const failedState = snapshot?.state === "failed";
   const cancelled = snapshot?.state === "cancelled";
-  const empty = !moved.length && !copied.length && !skipped.length && !failed.length;
+  const empty = !moved.length && !copied.length && !diverted.length && !skipped.length && !failed.length;
   let headline = parts.join(" · ");
   if (failedState) {
     const reason = snapshot?.error || snapshot?.message || result.error || "";
@@ -121,6 +124,8 @@ export function summarizeFetch(snapshot) {
     ok: !failedState && !cancelled && !failed.length && !sourceErrors.length && !copiedWithIssue.length,
     moved: moved.length,
     copied: copied.length,
+    diverted: diverted.length,
+    divertedReasons: divertedWithReason.map(line),
     skipped: skipped.length,
     failed: failed.length,
     problems: [...failed.map(line), ...copiedWithIssue.map(line)],

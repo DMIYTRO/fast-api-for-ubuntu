@@ -163,6 +163,62 @@ def test_default_service_is_built_from_settings_and_reads_config_per_start(make_
     assert (auto / "(1-100)_digital-face.pdf").exists()  # режим copy: исходник на месте
 
 
+def test_primary_fetch_routes_whole_kit_and_moves_regular_orders(make_client, tmp_path, monkeypatch):
+    source_root = tmp_path / "work20"
+    auto = source_root / "WORK/digital/ORDER/Auto"
+    auto.mkdir(parents=True)
+    other = auto.with_name("Other")
+    other.mkdir()
+    offset = source_root / "WORK/offset/ORDER/Auto"
+    offset.mkdir(parents=True)
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    member = "test_(90x50)_4-4_(1-26317581)_2_back.pdf"
+    head = "test_(90x50)_4-4_(1-26317580)_1_face.pdf"
+    lamination = "test_(90x50)_4-0_(1-26316564)_face.pdf"
+    unknown = "test_(90x50)_4-0_(1-26316565)_face.pdf"
+    offset_name = "test_(90x50)_4-0_(1-26300000)_face.pdf"
+    for name in (member, head, lamination, unknown):
+        (auto / name).write_bytes(name.encode())
+    (offset / offset_name).write_bytes(b"offset job")
+    calls = []
+
+    def fetch(ids):
+        calls.append(set(ids))
+        return [
+            {"id": "26317580", "post_text": "доработка макета: ; скругление углов : 4;",
+             "sets_array": [{"id": "26317581"}]},
+            {"id": "26316564", "post_text": "Рулонна ламінація Глянцева;"},
+        ]
+
+    monkeypatch.setattr(control_panel, "build_order_info_fetcher", lambda *_args, **_kwargs: fetch)
+    client = make_client(settings=make_settings(
+        tmp_path, input_dir=input_dir, allowed_roots=(tmp_path,), fetch_source_root=source_root,
+        fetch_require_mount=False, fetch_min_age_seconds=0, fetch_stable_seconds=0,
+        fetch_exclude_rework=True, fetch_exclude_postpress=True, sborka_enabled=True,
+    ))
+
+    assert client.post("/api/order-fetch").status_code == 202
+    assert client.app.state.order_fetch_service.wait(10)
+    snapshot = client.get("/api/order-fetch").json()
+    assert snapshot["state"] == "done"
+    result = snapshot["result"]
+    assert {item["name"] for item in result["moved"]} == {lamination, offset_name}
+    assert {item["name"]: item["code"] for item in result["diverted"]} == {
+        head: "rework_and_postpress", member: "rework_and_postpress",
+    }
+    assert [(item["name"], item["code"]) for item in result["failed"]] == [
+        (unknown, "order_metadata_unavailable"),
+    ]
+    assert calls == [{"26317580", "26317581", "26316564", "26316565"}]
+    for name in (head, member):
+        assert (other / name).read_bytes() == name.encode()
+        assert not (input_dir / name).exists()
+    assert set(path.name for path in auto.iterdir()) == {unknown}
+    assert not (offset / offset_name).exists()
+    assert (input_dir / lamination).read_bytes() == lamination.encode()
+
+
 def test_real_service_moves_files_and_refuses_parallel_start(make_client, tmp_path):
     source = tmp_path / "src"
     source.mkdir()
