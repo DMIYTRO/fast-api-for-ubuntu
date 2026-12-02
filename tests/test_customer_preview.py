@@ -216,11 +216,13 @@ def test_candidate_urls_try_jpg_and_the_unfilled_name_template():
     assert template_filename("29_KS(P)_x") == "{dateD}_{delivery}(P)_x"
     assert template_filename("Візитка_(90x50)") is None
     assert preview_urls(NAME) == [
-        preview_url(NAME), preview_url(NAME, extension=".jpg"),
+        preview_url(NAME), preview_url(NAME, extension=".jpg"), preview_url(NAME, extension=".jpeg"),
         preview_url(templated), preview_url(templated, extension=".jpg"),
+        preview_url(templated, extension=".jpeg"),
     ]
     assert preview_urls("from-record") == [
         preview_url("from-record"), preview_url("from-record", extension=".jpg"),
+        preview_url("from-record", extension=".jpeg"),
     ]
 
 
@@ -239,7 +241,7 @@ def test_scheme_saved_under_unfilled_template_as_jpg_is_found(tmp_path):
     assert result is not None and result["file"] == str(target)
     assert result["source_url"] == url
     assert target.read_bytes() == JPEG
-    assert [method for method, _ in http.calls] == ["HEAD"] * 4 + ["GET"]
+    assert [method for method, _ in http.calls] == ["HEAD"] * 5 + ["GET"]
 
 
 def test_real_name_png_wins_without_trying_the_others(tmp_path):
@@ -685,3 +687,19 @@ class CustomerPreviewAbsentRouteTests(CustomerPreviewRouteTests):
         self.assertNotIn("customer_preview", self.order())
         response = self.client.get(f"/api/checks/{self.run_id}/orders/1001/customer-preview")
         self.assertEqual(response.status_code, 404)
+
+
+def test_scheme_with_jpeg_extension_is_found(tmp_path):
+    # order 26312015: «{dateD}_{delivery}(PPP)_…-preview.jpeg»
+    name = "30_NP(PPP)_Bezlam_250_mel_Perf_(297x210)_4-4_L75_T150_(29991-26312015)_falc2_creas2_perf1"
+    url = (
+        "https://sborka.ua/preview/%7BdateD%7D_%7Bdelivery%7D%28PPP%29_Bezlam_250_mel_Perf_"
+        "%28297x210%29_4-4_L75_T150_%2829991-26312015%29_falc2_creas2_perf1-preview.jpeg"
+    )
+    http = FakeHttp()
+    http.add(url, body=JPEG, content_type="image/jpeg")
+    result = fetcher_for(http).fetch("26312015", name, tmp_path)
+
+    assert result is not None and result["source_url"] == url
+    assert result["file"].endswith("-preview.jpg")
+    assert Path(result["file"]).read_bytes() == JPEG

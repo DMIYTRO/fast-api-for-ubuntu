@@ -11,10 +11,10 @@
 просто «схемы нет» (в журнал приложения, не в ошибки заказа). Найденная схема
 сохраняется в ``<входная папка>/Previews/Customer/<заказ>/<filename>-preview.<ext>``.
 
-Схема бывает и ``.png``, и ``.jpg``. Кроме того, Sborka иногда сохраняет её под
+Схема бывает ``.png``, ``.jpg`` и ``.jpeg`` (заказ 26312015). Кроме того, Sborka иногда сохраняет её под
 именем с неподставленным шаблоном префикса — ``{dateD}_{delivery}(P)_…`` вместо
 ``30_NP(P)_…`` (заказ 26286105). Поэтому адреса пробуются по очереди
-(``preview_urls``): настоящее имя, затем имя с шаблоном, каждое с ``.png`` и ``.jpg``.
+(``preview_urls``): настоящее имя, затем имя с шаблоном, каждое с ``.png``, ``.jpg`` и ``.jpeg``.
 """
 
 from __future__ import annotations
@@ -50,7 +50,7 @@ _ORDER_DIR_RE = re.compile(r"^[\w\-]{1,64}$")
 #: Префикс имени Sborka «<день>_<доставка>» перед «(»: ``30_NP(P)_…``, ``29_KS(P)_…``.
 _PREFIX_RE = re.compile(r"^\d{1,2}_[A-Za-z]+(?=\()")
 TEMPLATE_PREFIX = "{dateD}_{delivery}"
-PREVIEW_EXTENSIONS = (".png", ".jpg")
+PREVIEW_EXTENSIONS = (".png", ".jpg", ".jpeg")
 
 
 @dataclass(frozen=True)
@@ -140,7 +140,7 @@ def template_filename(filename: str) -> str | None:
 
 
 def preview_urls(filename: str, base_url: str = PREVIEW_BASE_URL) -> list[str]:
-    """Адреса схемы в порядке проверки: настоящее имя, затем шаблонное; ``.png``, ``.jpg``."""
+    """Адреса схемы в порядке проверки: настоящее имя, затем шаблонное; ``.png``, ``.jpg``, ``.jpeg``."""
     names = [filename]
     templated = template_filename(filename)
     if templated:
