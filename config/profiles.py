@@ -7,6 +7,10 @@ from types import MappingProxyType
 from typing import Mapping
 
 
+# Отклонение размера макета от формата до этой величины (на каждую сторону) — шум округления
+# и метаданных, на производство не влияет: принимается без коррекции и без сообщений
+# («размер …: отклонение в пределах допуска»). Выбрано оператором 2026-12-02.
+SIZE_NOISE_MM = 0.9
 #: Предел автоматической коррекции размера по умолчанию, мм обрезки.
 DEFAULT_AUTO_CORRECT_MAX_MM = 4.0
 #: Жёсткий максимум коррекции с подтверждением оператора, мм обрезки.
@@ -48,8 +52,8 @@ class PrePressProfile:
     max_file_size_mb: float = 2000.0
     safe_zone_mm: float = 4.0
     bleed_mm: float = 2.0
-    size_tolerance_mm: float = 0.5
-    metadata_tolerance_mm: float = 0.1
+    size_tolerance_mm: float = SIZE_NOISE_MM
+    metadata_tolerance_mm: float = SIZE_NOISE_MM
     # Предел автоматической коррекции: максимальная обрезка (мм) при
     # пропорциональном масштабировании «с покрытием» и центральной обрезке.
     # Обрезка между ``auto_crop_mm`` и ``confirm_crop_mm`` требует подтверждения

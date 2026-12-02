@@ -25,7 +25,7 @@ def validate_pdf_revision(path: Path, order: dict[str, Any], direction: str) -> 
                 str(page_files[index].get("name") or ""), float(parsed["width_mm"]), float(parsed["height_mm"])
             )
             actual = (page.width_mm, page.height_mm)
-            if not any(all(abs(a - b) <= profile.size_tolerance_mm for a, b in zip(actual, target)) for target in (expected, expected[::-1])):
+            if not any(all(abs(a - b) <= profile.size_tolerance_mm + 1e-6 for a, b in zip(actual, target)) for target in (expected, expected[::-1])):
                 errors.append(f"PDF страница {page.page_number} имеет размер {actual[0]:.1f}x{actual[1]:.1f} мм; ожидается {expected[0]:.1f}x{expected[1]:.1f} мм")
         for image in page.images:
             dpi = [value for value in (image.effective_dpi_x, image.effective_dpi_y) if value is not None and getattr(image, "counts_for_resolution", True)]

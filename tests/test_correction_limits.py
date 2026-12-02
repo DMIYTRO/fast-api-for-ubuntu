@@ -1,6 +1,7 @@
 """Предел автоматической коррекции и режимы «Запрашивать / Автоматически / Не применять»."""
 
 import os
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -156,7 +157,7 @@ def test_auto_mode_applies_small_correction_without_asking():
 
 @pytest.mark.parametrize("policy", ["ask", "reject"])
 def test_ask_and_reject_modes_put_even_small_correction_into_confirmation(policy):
-    check = _validate((94.0, 54.3), policy)
+    check = _validate((94.0, 55.5), policy)
 
     assert check.resample_decision == "ask_confirmation"
     assert check.needs_resample is False
@@ -196,7 +197,8 @@ def test_custom_profile_limits_are_used_by_processor():
 
     assert _validate((94.0, 62.0), "auto", profile).resample_decision == "reject"  # 4 мм с края > 3
     assert _validate((94.0, 56.5), "auto", profile).resample_decision == "ask_confirmation"
-    assert _validate((94.0, 54.8), "auto", profile).resample_decision == "auto_correct"
+    assert _validate((94.0, 55.0), "auto", profile).resample_decision == "auto_correct"
+    assert _validate((94.0, 54.8), "auto", profile).resample_decision == "accept"  # шум ≤ 0,9 мм
 
 
 # --- адаптер ------------------------------------------------------------
@@ -243,7 +245,7 @@ def test_adapter_without_limit_uses_profile_default(tmp_path: Path):
 # --- PDF ----------------------------------------------------------------
 
 
-def _inspect_pdf(width_mm: float, height_mm: float) -> FileCheck:
+def _inspect_pdf(width_mm: float, height_mm: float, profile=DEFAULT_PROFILE) -> FileCheck:
     path = Path("job_(90x50)_4-0_(1-1).pdf")
     page = SimpleNamespace(
         page_number=1,
@@ -255,7 +257,7 @@ def _inspect_pdf(width_mm: float, height_mm: float) -> FileCheck:
     )
     inspection = SimpleNamespace(page_count=1, pages=(page,), errors=(), warnings=())
     check = FileCheck(path=path, parsed=ParsedFilename("1", "1", 90.0, 50.0, 4, 0, ""))
-    processor = BatchProcessor(Path("in"), Path("out"))
+    processor = BatchProcessor(Path("in"), Path("out"), profile=profile)
     with patch("processing.batch_processor.inspect_pdf", return_value=inspection), patch.object(
         Path, "stat", return_value=SimpleNamespace(st_size=1024)
     ):
@@ -274,8 +276,24 @@ def test_pdf_with_wrong_size_is_rejected_with_actionable_russian_message():
     assert "94.0x54.0 мм" in message
 
 
-def test_pdf_within_tolerance_passes_with_visible_warning():
-    check = _inspect_pdf(94.3, 54.0)
+def test_pdf_deviation_up_to_noise_limit_is_silent():
+    # 0,9 мм на сторону — шум округления: ни предупреждения, ни коррекции.
+    for width in (94.0, 94.3, 94.9):
+        check = _inspect_pdf(width, 54.0)
+        assert not check.errors
+        assert not check.warnings
+        assert check.resample_decision == "accept"
+
+
+def test_pdf_deviation_above_noise_limit_is_not_hidden():
+    check = _inspect_pdf(95.0, 54.0)  # 1,0 мм > 0,9
+
+    assert check.pdf_size_mismatch or check.errors or check.warnings
+
+
+def test_pdf_within_tolerance_warns_when_profile_noise_limit_is_lower():
+    profile = replace(DEFAULT_PROFILE, metadata_tolerance_mm=0.1, size_tolerance_mm=0.5)
+    check = _inspect_pdf(94.3, 54.0, profile)
 
     assert not check.errors
     assert any("принято без коррекции" in warning for warning in check.warnings)
