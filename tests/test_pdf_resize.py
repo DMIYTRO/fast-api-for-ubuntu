@@ -11,10 +11,9 @@ import pytest
 from processing.batch_processor import BatchProcessor
 from processing.pdf_resize_policy import (
     MAX_VARIABLE_LENGTH,
-    METHOD_FILL,
+    METHOD_CANVAS,
     METHOD_REVEAL,
     METHOD_SHRINK,
-    METHOD_STRETCH,
     PdfResizeLimits,
     build_resize_quickfix,
     page_min_dpi,
@@ -49,19 +48,26 @@ def _plan(actual, expected=(94.0, 54.0), dpi=math.inf, hidden=(), limits=LIMITS)
 
 
 def _fill(target=(94.0, 54.0)):
+    """Страница на 2 мм больше формата: без масштаба, обрезка по центру (``canvas``)."""
     return _plan((96.0, 56.0), expected=target)
+
+
+def _rescue():
+    """Макет 640×430 с низким разрешением для формата 604×404: единственный масштаб."""
+    return _plan((640.0, 430.0), expected=(604.0, 404.0), dpi=240.0)
 
 
 # --- политика ---------------------------------------------------------------
 
-def test_small_deviation_is_auto_corrected_proportionally() -> None:
-    # Больше формата на 2 мм (предел авто уменьшения): пропорциональное уменьшение.
+def test_small_oversize_is_cropped_not_scaled() -> None:
+    # Больше формата на 2 мм: обрезка по центру, масштаб 1.0, макет не ужимается.
     plan = _plan((96.0, 56.0))
     assert plan.decision == ResampleDecision.AUTO_CORRECT
-    assert plan.method == METHOD_SHRINK
+    assert plan.method == METHOD_CANVAS
     assert plan.target_mm == (94.0, 54.0)
-    assert plan.scale == pytest.approx((94 / 96, 94 / 96))
-    assert max(plan.crop_mm) < 4.0
+    assert plan.scale == (1.0, 1.0)
+    assert plan.enlarge_mm == pytest.approx((-1.0, -1.0))
+    assert plan.crop_mm == pytest.approx((2.0, 2.0))
 
 
 def test_portrait_page_keeps_its_orientation() -> None:
@@ -70,8 +76,10 @@ def test_portrait_page_keeps_its_orientation() -> None:
     assert plan.target_mm == (54.0, 94.0)
 
 
-def test_large_crop_needs_confirmation_and_huge_crop_is_rejected() -> None:
-    assert _plan((94.0, 60.0)).decision == ResampleDecision.ASK_CONFIRMATION
+def test_canvas_limits_are_per_edge() -> None:
+    # 4 мм с края автоматически (8 мм в сумме), до 8 мм с подтверждением, дальше отказ.
+    assert _plan((94.0, 62.0)).decision == ResampleDecision.AUTO_CORRECT
+    assert _plan((94.0, 64.0)).decision == ResampleDecision.ASK_CONFIRMATION
     assert _plan((94.0, 80.0)).decision == ResampleDecision.REJECT
 
 
@@ -83,57 +91,77 @@ def test_hidden_bleed_is_revealed_without_scaling() -> None:
     assert plan.enlarge_mm == (2.0, 2.0)
 
 
-def test_too_little_hidden_content_falls_back_to_fill() -> None:
+def test_too_little_hidden_content_falls_back_to_white_margins() -> None:
     plan = _plan((90.0, 50.0), hidden=[(2.0, 1.0)])
-    assert plan.method == METHOD_FILL
+    assert plan.method == METHOD_CANVAS
+    assert plan.scale == (1.0, 1.0)
+    assert plan.enlarge_mm == (2.0, 2.0)  # белое поле 2 мм с каждой стороны
 
 
 def test_reveal_is_not_used_when_page_is_larger_on_one_side() -> None:
-    assert _plan((95.0, 50.0), hidden=[(5.0, 5.0)]).method == METHOD_FILL
+    plan = _plan((95.0, 50.0), hidden=[(5.0, 5.0)])
+    assert plan.method == METHOD_CANVAS and plan.scale == (1.0, 1.0)
 
 
-def test_small_distortion_stretch_comes_before_fill_with_crop() -> None:
-    # 89x51 → 94x54: обрезка 0.24 мм проходит автоматически, но вытягивание 0.25% —
-    # тоже авто и по лестнице идёт раньше заполнения с обрезкой.
-    plan = _plan((89.0, 51.0))
-    assert plan.method == METHOD_STRETCH and plan.decision == ResampleDecision.AUTO_CORRECT
+def test_reveal_beats_white_margins_for_a_bigger_gap() -> None:
+    # Скрытый вылет 3 мм: 6 мм прироста — на край 3 мм, автоматически и без белого поля.
+    plan = _plan((88.0, 48.0), hidden=[(3.0, 3.0)])
+    assert plan.method == METHOD_REVEAL and plan.decision == ResampleDecision.AUTO_CORRECT
 
 
-def test_fill_is_used_when_stretch_distortion_is_too_big() -> None:
-    # 89x52 → 94x54: искажение 1.7% (> 1% авто) — авто-заполнение с обрезкой лучше.
-    plan = _plan((89.0, 52.0))
-    assert plan.method == METHOD_FILL and plan.decision == ResampleDecision.AUTO_CORRECT
+def test_page_is_never_stretched_or_enlarged_by_scale() -> None:
+    # Прежнее вытягивание (0.25%…1.7%) и пропорциональное увеличение: теперь холст.
+    for actual, expected in (
+        ((89.0, 51.0), (94.0, 54.0)),
+        ((89.0, 52.0), (94.0, 54.0)),
+        ((605.0, 400.0), (600.0, 400.0)),
+        ((610.0, 400.0), (600.0, 400.0)),
+        ((595.0, 400.0), (600.0, 400.0)),
+    ):
+        plan = _plan(actual, expected=expected)
+        assert plan.method == METHOD_CANVAS, (actual, plan.method)
+        assert plan.scale == (1.0, 1.0)
+        assert plan.distortion_pct == 0.0
 
 
-def test_large_format_small_stretch_is_automatic_instead_of_confirmed_crop() -> None:
-    # 605x400 → 600x400: заполнение срежет 5 мм (подтверждение), вытягивание — 0.83%.
+def test_large_format_small_oversize_is_automatic_crop() -> None:
+    # 605x400 → 600x400: 2.5 мм с края — автоматическая обрезка без искажения.
     plan = _plan((605.0, 400.0), expected=(600.0, 400.0))
-    assert plan.method == METHOD_STRETCH
+    assert plan.method == METHOD_CANVAS
     assert plan.decision == ResampleDecision.AUTO_CORRECT
-    assert plan.scale == pytest.approx((600 / 605, 1.0))
-    assert plan.distortion_pct == pytest.approx((1 - 600 / 605) * 100, rel=1e-3)
+    assert plan.enlarge_mm == pytest.approx((-2.5, 0.0))
 
 
-def test_stretch_within_confirm_limit_wins_tie_with_confirmed_crop() -> None:
-    # 610x400: обрезка 10 мм и искажение 1.67% — оба с подтверждением; без обрезки лучше.
-    plan = _plan((610.0, 400.0), expected=(600.0, 400.0))
-    assert plan.method == METHOD_STRETCH
-    assert plan.decision == ResampleDecision.ASK_CONFIRMATION
+def test_bigger_oversize_asks_and_huge_is_rejected() -> None:
+    # 610x400: 5 мм с края — подтверждение; 630x400: 15 мм с края — отказ.
+    assert _plan((610.0, 400.0), expected=(600.0, 400.0)).decision == ResampleDecision.ASK_CONFIRMATION
+    assert _plan((630.0, 400.0), expected=(600.0, 400.0)).decision == ResampleDecision.REJECT
 
 
-def test_too_much_distortion_falls_back_to_fill() -> None:
-    plan = _plan((630.0, 400.0), expected=(600.0, 400.0))  # 5% — вытягивание запрещено
-    assert plan.method == METHOD_FILL
+def test_low_resolution_oversize_is_scaled_to_reach_min_dpi() -> None:
+    # Единственное масштабирование: 240 dpi при уменьшении до формата дают 254 dpi.
+    plan = _rescue()
+    assert plan.method == METHOD_SHRINK
+    assert plan.decision == ResampleDecision.AUTO_CORRECT
+    assert plan.scale[0] == plan.scale[1] < 1.0
+    assert min(plan.effective_dpi) >= 250
 
 
-def test_stretch_respects_min_dpi() -> None:
-    plan = _plan((595.0, 400.0), expected=(600.0, 400.0), dpi=251.0)
-    assert plan.method != METHOD_STRETCH or min(plan.effective_dpi) >= 250
+def test_scaling_is_not_used_when_it_does_not_reach_min_dpi_or_page_is_vector() -> None:
+    # 200 dpi → 212 dpi после уменьшения: до нормы не дотягивает, масштаб не нужен.
+    assert _plan((640.0, 430.0), expected=(604.0, 404.0), dpi=200.0).method == METHOD_CANVAS
+    # Векторная страница (dpi = inf): только обрезка.
+    assert _plan((640.0, 430.0), expected=(604.0, 404.0)).method == METHOD_CANVAS
+    # Нормальное разрешение: обрезка, макет не ужимается.
+    assert _plan((640.0, 430.0), expected=(604.0, 404.0), dpi=300.0).method == METHOD_CANVAS
 
 
-def test_stretch_is_disabled_by_zero_limits() -> None:
-    plan = _plan((605.0, 400.0), expected=(600.0, 400.0), limits=PdfResizeLimits(250, 0.1, 4.0, 10.0))
-    assert plan.method == METHOD_FILL
+def test_low_resolution_rescue_still_rejects_a_different_format() -> None:
+    # Правило «другой формат» (уменьшение больше 10%) не отменяется низким разрешением,
+    # если после масштаба разрешение всё равно ниже нормы.
+    plan = _plan((297.0, 420.0), expected=(214.0, 301.0), dpi=150.0)
+    assert plan.method == METHOD_CANVAS
+    assert plan.decision == ResampleDecision.REJECT
 
 
 def test_page_min_dpi_ignores_missing_values_and_vector_pages() -> None:
@@ -145,18 +173,28 @@ def test_page_min_dpi_ignores_missing_values_and_vector_pages() -> None:
 
 # --- QuickFix JSON ----------------------------------------------------------
 
-def test_fill_quickfix_scales_and_sets_boxes_from_mediabox() -> None:
+def test_canvas_quickfix_moves_mediabox_and_sets_boxes_from_it() -> None:
     config = build_resize_quickfix({1: _fill(), 2: _fill()}, 2.0)
-    scale, boxes = config["quickfixes"]
-    assert scale["quickfix"] == "scale_pages"
-    assert scale["instructions"] == [{
-        "page_selector": "all", "short_edge": 54.0, "long_edge": 94.0, "unit": "mm",
-        "page_scale_mode": "fit_from_outside_cut_page",
-    }]
+    canvas, boxes = config["quickfixes"]
+    assert canvas["quickfix"] == "set_page_box"
+    assert [(i["which_box"], i["page_selector"], i["left"], i["top"]) for i in canvas["instructions"]] == [
+        ("MediaBox", "all", -1.0, -1.0),
+    ]
     assert boxes["quickfix"] == "set_page_box"
     assert [(b["which_box"], b["from_box_or_absolute"], b["left"]) for b in boxes["instructions"]] == [
         ("CropBox", "MediaBox", 0), ("BleedBox", "MediaBox", 0), ("TrimBox", "MediaBox", -2.0),
     ]
+
+
+def test_low_resolution_quickfix_scales_proportionally_and_sets_boxes() -> None:
+    config = build_resize_quickfix({1: _rescue(), 2: _rescue()}, 2.0)
+    scale, boxes = config["quickfixes"]
+    assert scale["quickfix"] == "scale_pages"
+    assert scale["instructions"] == [{
+        "page_selector": "all", "short_edge": 404.0, "long_edge": 604.0, "unit": "mm",
+        "page_scale_mode": "fit_from_outside_cut_page",
+    }]
+    assert boxes["quickfix"] == "set_page_box"
 
 
 def test_mixed_orientation_uses_same_config_and_fits_variable_limit() -> None:
@@ -170,9 +208,9 @@ def test_mixed_orientation_uses_same_config_and_fits_variable_limit() -> None:
 
 def test_methods_per_page_get_own_selectors_and_fit_variable_limit() -> None:
     reveal = _plan((600.0, 400.0), expected=(604.0, 404.0), hidden=[(2.0, 2.0)])
-    stretch = _plan((609.0, 404.0), expected=(604.0, 404.0))
-    assert (reveal.method, stretch.method) == (METHOD_REVEAL, METHOD_STRETCH)
-    config = build_resize_quickfix({1: reveal, 2: stretch}, 2.0)
+    rescue = _rescue()
+    assert (reveal.method, rescue.method) == (METHOD_REVEAL, METHOD_SHRINK)
+    config = build_resize_quickfix({1: reveal, 2: rescue}, 2.0)
     kinds = [fix["quickfix"] for fix in config["quickfixes"]]
     assert kinds == ["enlarge_pages", "scale_pages", "set_page_box"]
     enlarge = config["quickfixes"][0]["instructions"]
@@ -180,13 +218,13 @@ def test_methods_per_page_get_own_selectors_and_fit_variable_limit() -> None:
         ("1", "left_and_right", 2.0), ("1", "top_and_bottom", 2.0),
     ]
     scale = config["quickfixes"][1]["instructions"]
-    assert [(i["page_selector"], i["page_scale_mode"]) for i in scale] == [("2", "stretch_to_fill")]
+    assert [(i["page_selector"], i["page_scale_mode"]) for i in scale] == [("2", "fit_from_outside_cut_page")]
     # Худший реальный случай (PDF заказа — не больше двух страниц): разные способы и
     # раздвигание по обеим осям на разную величину укладываются в лимит переменной.
     worst = build_resize_quickfix(
         {
             1: _plan((600.4, 400.6), expected=(604.0, 404.0), hidden=[(2.0, 2.0)]),
-            2: _plan((609.0, 404.0), expected=(604.0, 404.0)),
+            2: _rescue(),
         },
         2.0,
     )
@@ -238,7 +276,7 @@ def test_resizer_passes_quickfix_variable_and_publishes_verified_result(tmp_path
     assert call["profile"] == "Image Magic/Apply QuickFix config"
     assert call["mode"] == "fix"
     config = json.loads(call["variables"]["quickfix_config"])
-    assert config["quickfixes"][0]["quickfix"] == "scale_pages"
+    assert config["quickfixes"][0]["quickfix"] == "set_page_box"
     assert target.is_file()
     assert client.deleted
 
@@ -286,10 +324,10 @@ def test_pdf_with_small_size_deviation_is_planned_for_quickfix(tmp_path: Path) -
     assert {n: p.target_mm for n, p in item.pdf_resize_plans.items()} == {1: (94.0, 54.0)}
     assert not any("скорректирован" in warning for warning in item.warnings)
     assert item.size_fix == {
-        "method": "shrink", "auto": True, "from_mm": [96.0, 56.0], "to_mm": [94.0, 54.0],
+        "method": "canvas", "auto": True, "from_mm": [96.0, 56.0], "to_mm": [94.0, 54.0],
         "detail": item.size_fix["detail"],
     }
-    assert "уменьшение" in item.size_fix["detail"]
+    assert "обрезка" in item.size_fix["detail"] and "уменьшение" not in item.size_fix["detail"]
 
 
 def test_pdf_size_error_is_kept_when_quickfix_is_disabled(tmp_path: Path) -> None:
@@ -318,7 +356,7 @@ def test_ask_policy_requires_confirmation_before_pdf_resize(tmp_path: Path) -> N
 
     BatchProcessor.confirm_resample(item, True)
     assert item.needs_resample and item.pdf_resize_plans
-    assert item.size_fix["method"] == "shrink" and item.size_fix["auto"] is False
+    assert item.size_fix["method"] == "canvas" and item.size_fix["auto"] is False
     assert not any("подтверждена" in warning for warning in item.warnings)
 
 
@@ -336,13 +374,13 @@ def test_prepare_page_pdfs_uses_resized_copy_and_page_refs_expect_target(tmp_pat
     work.mkdir()
     page_pdfs = processor._prepare_page_pdfs(refs, work)
 
-    assert calls == [(pdf.name, {1: (94.0, 54.0), 2: (94.0, 54.0)}, {1: "shrink", 2: "shrink"}, 2.0)]
+    assert calls == [(pdf.name, {1: (94.0, 54.0), 2: (94.0, 54.0)}, {1: "canvas", 2: "canvas"}, 2.0)]
     assert len(page_pdfs) == 1 and Path(page_pdfs[0]).parent == work
     assert [(r.expected_width_mm, r.expected_height_mm) for r in refs] == [(94.0, 54.0)] * 2
     assert pdf.stat().st_size > 0  # исходник не тронут
     action = order.files[0].processing_actions[-1]
     assert action["method"] == "callas_quickfix"
-    assert [page["method"] for page in action["pages"]] == ["shrink", "shrink"]
+    assert [page["method"] for page in action["pages"]] == ["canvas", "canvas"]
 
 
 def test_rotated_pdf_page_is_not_resized(tmp_path: Path) -> None:

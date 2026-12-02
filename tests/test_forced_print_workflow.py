@@ -144,12 +144,12 @@ class ForcedPrintWorkflowTests(unittest.TestCase):
     def workflow(self):
         return self.client.app.state.order_workflow
 
-    def make_run(self) -> str:
+    def make_run(self, **options) -> str:
         response = self.client.post(
             "/api/checks",
             json={
                 "input_path": str(self.root), "direction": "digital", "create_pdfs": True,
-                "generate_previews": True, "copy_failures": False,
+                "generate_previews": True, "copy_failures": False, **options,
             },
         )
         self.assertEqual(response.status_code, 202, response.text)
@@ -331,12 +331,13 @@ class ForcedPrintPdfResizeTests(ForcedPrintWorkflowTests):
         return {"pdf_resizer": _fake_resizer([])}
 
     def test_low_dpi_with_small_size_deviation_is_built_as_is_and_printed(self):
-        # Заказ 26306361: страница на 0,7 мм больше формата, коррекцию отвергли из-за 200 DPI.
-        # Раньше «размер…» считалось другой ошибкой и печать блокировалась; теперь — окно
-        # подтверждения, а PDF собирается без масштабирования.
+        # Заказ 26306361: страница на 0,7 мм больше формата, 200 DPI. Раньше коррекцию
+        # отвергали из-за DPI, и «размер…» блокировал печать; теперь лишнее обрезается без
+        # масштаба автоматически, низкое разрешение — отдельная ошибка с окном подтверждения,
+        # а PDF собирается без масштабирования.
         self.pitstop.fail_diagnostic = True
         make_pdf(self.root / LOW, dpi=200, size_mm=164.7)
-        run_id = self.make_run()
+        run_id = self.make_run(correction_policy="auto")
         order = self.orders(run_id)["26252239"]
         self.assertEqual((order["status"], order["pdf_kind"]), ("error", "diagnostic"))
         self.assertEqual(

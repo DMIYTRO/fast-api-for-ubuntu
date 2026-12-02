@@ -369,8 +369,9 @@ def waiting_item(root: Path, *, dpi: float = 300.0) -> tuple[BatchProcessor, Fil
     art_pdf(root / FACE, 97, 97, dpi=dpi)
     batch = processor(root)
     item = batch.inspect_orders()[0].files[0]
-    # 300 dpi — коррекцию можно подтвердить; 150 dpi — заполнение недопустимо.
-    assert item.resample_decision == ("ask_confirmation" if dpi >= 250 else "reject")
+    # Белые поля не меняют разрешение: коррекцию можно подтвердить и при 150 dpi,
+    # о низком разрешении сообщает отдельная проверка DPI.
+    assert item.resample_decision == "ask_confirmation"
     return batch, item
 
 

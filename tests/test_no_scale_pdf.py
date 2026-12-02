@@ -75,8 +75,9 @@ def test_larger_page_is_cropped_from_the_center_without_scaling() -> None:
     assert plan.scale == (1.0, 1.0)
     assert plan.crop_mm == pytest.approx((2.0, 2.0))
     assert plan.enlarge_mm == pytest.approx((-1.0, -1.0))
-    # Без метки тот же размер — пропорциональное уменьшение.
-    assert _plan((96.0, 56.0), no_scale=False).method == METHOD_SHRINK
+    # Без метки тот же размер теперь тоже обрезается (масштаб только у низкого разрешения).
+    unmarked = _plan((96.0, 56.0), no_scale=False)
+    assert unmarked.method == METHOD_CANVAS and unmarked.scale == (1.0, 1.0)
 
 
 def test_mixed_margin_and_crop() -> None:
@@ -109,10 +110,10 @@ def test_hidden_margins_are_ignored_for_marked_file() -> None:
     assert plan.method == METHOD_CANVAS and plan.enlarge_mm == pytest.approx((2.0, 2.0))
 
 
-def test_stretch_that_would_win_is_not_used_for_marked_file() -> None:
-    # Большой формат: вытягивание на 0.5% — автоматически и мягче обрезки.
+def test_marked_and_unmarked_files_get_the_same_canvas_for_a_small_gap() -> None:
+    # Вытягивание на 0.5% больше не строится ни для какого файла.
     unmarked = _plan((597.0, 400.0), expected=(600.0, 400.0), no_scale=False)
-    assert unmarked.method == METHOD_STRETCH and unmarked.decision == ResampleDecision.AUTO_CORRECT
+    assert unmarked.method == METHOD_CANVAS and unmarked.decision == ResampleDecision.AUTO_CORRECT
     plan = _plan((597.0, 400.0), expected=(600.0, 400.0))
     assert plan.method == METHOD_CANVAS and plan.decision == ResampleDecision.AUTO_CORRECT
     assert plan.scale == (1.0, 1.0)
@@ -179,8 +180,9 @@ def test_two_page_worst_case_fits_variable_limit() -> None:
 
 def test_mixed_canvas_and_fill_pages_are_handled() -> None:
     # В одном файле не бывает (файл либо помечен, либо нет), но функция не ломается.
-    fill = _plan((96.0, 56.0), no_scale=False)
-    config = build_resize_quickfix({1: fill, 2: _plan((90.0, 50.0))}, 2.0)
+    rescue = _plan((188.0, 108.0), dpi=150.0, no_scale=False)  # единственное масштабирование
+    assert rescue.method == METHOD_SHRINK
+    config = build_resize_quickfix({1: rescue, 2: _plan((90.0, 50.0))}, 2.0)
     names = [fix["quickfix"] for fix in config["quickfixes"]]
     assert names == ["scale_pages", "set_page_box", "set_page_box"]
     assert config["quickfixes"][0]["instructions"][0]["page_selector"] == "1"
@@ -263,7 +265,7 @@ def test_marked_pdf_with_hidden_bleed_gets_canvas_not_reveal(tmp_path: Path) -> 
 def test_marked_larger_pdf_is_cropped_not_shrunk(tmp_path: Path) -> None:
     sizes = lambda path: _make_pdf(path, [(96.0, 56.0)])  # noqa: E731
     unmarked = _inspect(tmp_path, UNMARKED, sizes)
-    assert unmarked.size_fix["method"] == METHOD_SHRINK
+    assert unmarked.size_fix["method"] == "canvas"  # без метки тоже обрезка, не ужатие
 
     item = _inspect(tmp_path, "job_(90x50)_(ban)_4-0_(1-100)_input.pdf", sizes)
     assert item.size_fix["method"] == "canvas"

@@ -32,7 +32,7 @@ class ResampleValidationTests(unittest.TestCase):
 
         self.assertFalse(check.needs_resample)
         self.assertEqual(check.resample_decision, "reject")
-        self.assertTrue(any("потребуется обрезка" in error for error in check.errors))
+        self.assertTrue(any("пришлите макет нужного размера" in error for error in check.errors))
 
     def test_allows_proportional_downsample_in_matching_orientation(self):
         # 428 x 304 mm is exactly twice the required 214 x 152 mm layout; at 150 DPI the
@@ -58,7 +58,7 @@ class ResampleValidationTests(unittest.TestCase):
         self.assertFalse(check.needs_resample)
         self.assertEqual(check.resample_decision, "reject")
         self.assertIsNone(check.size_fix)
-        self.assertTrue(any("больше предела 10%" in error for error in check.errors))
+        self.assertTrue(any("пришлите макет нужного размера" in error for error in check.errors))
 
     def test_moderate_high_dpi_downsample_requires_confirmation(self):
         # 224x159 → 214x152: 10 mm over the format, a 4.5% shrink — operator decides.

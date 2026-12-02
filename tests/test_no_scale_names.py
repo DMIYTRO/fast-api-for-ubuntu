@@ -200,23 +200,25 @@ def test_marked_raster_with_8mm_gap_is_automatic():
     assert check.resample_decision == "auto_correct"
 
 
-def test_unmarked_raster_with_same_geometry_still_uses_cover_scaling():
+def test_unmarked_raster_with_same_geometry_gets_the_same_canvas():
+    # Без метки файл тоже не увеличивается масштабом: белые поля, исходное разрешение.
     marked = _validate(MARKED, (436.0, 316.0))
     unmarked = _validate(UNMARKED, (436.0, 316.0))
 
     assert marked.size_fix["method"] == "canvas"
     assert marked.resample_scale == 1.0
     assert unmarked.no_scale is False
-    assert unmarked.size_fix["method"] == "fill"
-    assert unmarked.resample_scale > 1.0
+    assert unmarked.size_fix["method"] == "canvas"
+    assert unmarked.resample_scale == 1.0
 
 
 def test_marked_raster_is_cropped_instead_of_shrunk():
     marked = _validate(MARKED, (441.0, 321.0))
     unmarked = _validate(UNMARKED, (441.0, 321.0))
 
-    # Без метки — уменьшение на 3 мм (> 2 мм) требует подтверждения.
-    assert unmarked.resample_decision == "ask_confirmation"
+    # Без метки лишнее тоже обрезается (3 мм по стороне — в пределах 4 мм с края), не ужимается.
+    assert unmarked.resample_decision == "auto_correct"
+    assert unmarked.size_fix["method"] == "canvas" and unmarked.resample_scale == 1.0
     assert marked.resample_decision == "auto_correct"
     assert marked.resample_crop_mm == pytest.approx((3.0, 3.0))
     assert marked.size_fix["method"] == "canvas"
@@ -237,11 +239,11 @@ def test_marked_raster_low_dpi_is_reported_by_metadata_rule_not_size():
     assert any("DPI" in error for error in check.errors)
 
 
-def test_disabled_markers_fall_back_to_cover_scaling():
+def test_disabled_markers_use_the_general_canvas_rule():
     profile = get_profile("digital").with_no_scale_markers(())
     check = _validate(MARKED, (436.0, 316.0), profile=profile)
     assert check.no_scale is False
-    assert check.size_fix["method"] == "fill"
+    assert check.size_fix["method"] == "canvas"
 
 
 @pytest.mark.parametrize("policy", ["ask", "reject"])

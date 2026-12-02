@@ -1,4 +1,4 @@
-"""Лестница коррекции размера: правило уменьшения, порядок способов PDF, пометка size_fix."""
+"""Лестница коррекции размера: без растяжения и ужатия, порядок способов PDF, пометка size_fix."""
 
 from __future__ import annotations
 
@@ -15,10 +15,9 @@ from config.profiles import DEFAULT_SHRINK_AUTO_MAX_MM, get_profile
 from processing.batch_processor import BatchProcessor
 from processing.models import FileCheck, make_size_fix
 from processing.pdf_resize_policy import (
-    METHOD_FILL,
+    METHOD_CANVAS,
     METHOD_REVEAL,
     METHOD_SHRINK,
-    METHOD_STRETCH,
     MAX_VARIABLE_LENGTH,
     PdfResizeLimits,
     build_resize_quickfix,
@@ -120,21 +119,22 @@ def test_enlargement_and_crop_limits_are_not_affected() -> None:
 
 # --- правило уменьшения и порядок способов: PDF --------------------------------
 
-def test_vector_pdf_small_shrink_is_automatic_shrink() -> None:
+def test_vector_pdf_small_oversize_is_automatic_crop() -> None:
     plan = _pdf_plan((96.0, 56.0))
-    assert (plan.method, plan.decision) == (METHOD_SHRINK, ResampleDecision.AUTO_CORRECT)
+    assert (plan.method, plan.decision) == (METHOD_CANVAS, ResampleDecision.AUTO_CORRECT)
+    assert plan.scale == (1.0, 1.0)
 
 
-def test_vector_pdf_uses_only_the_size_rule() -> None:
-    # 100x57.4 → 94x54: вытягивание с искажением ~0 отброшено, уменьшение на 6 мм — подтверждение.
+def test_vector_pdf_bigger_oversize_is_cropped_per_edge_not_shrunk() -> None:
+    # 100x57.4 → 94x54: 3 мм с края — автоматическая обрезка, макет не ужимается.
     plan = _pdf_plan((100.0, 54.0 * 100.0 / 94.0))
-    assert plan.method == METHOD_SHRINK
-    assert plan.decision == ResampleDecision.ASK_CONFIRMATION
-    assert "предела авто" in plan.reason
+    assert plan.method == METHOD_CANVAS
+    assert plan.decision == ResampleDecision.AUTO_CORRECT
+    assert plan.scale == (1.0, 1.0)
 
 
 def test_vector_pdf_twice_the_format_is_rejected() -> None:
-    # Ровно вдвое больше: уменьшение на 50% — другой формат, отказ (ни shrink, ни stretch).
+    # Ровно вдвое больше: другой формат, отказ (обрезать нечего, масштабировать нельзя).
     plan = _pdf_plan((188.0, 108.0))
     assert plan.decision == ResampleDecision.REJECT
     assert _pdf_plan((188.5, 108.5)).decision == ResampleDecision.REJECT
@@ -145,21 +145,12 @@ def test_pdf_low_dpi_page_rescued_by_shrink_is_automatic() -> None:
     assert (plan.method, plan.decision) == (METHOD_SHRINK, ResampleDecision.AUTO_CORRECT)
 
 
-def test_stretch_is_evaluated_even_when_fill_is_automatic() -> None:
-    # 89x51: заполнение — авто (обрезка 0.24 мм), вытягивание 0.25% — тоже авто и раньше.
-    plan = _pdf_plan((89.0, 51.0))
-    assert (plan.method, plan.decision) == (METHOD_STRETCH, ResampleDecision.AUTO_CORRECT)
-
-
-def test_stretch_comes_before_shrink_at_equal_decision() -> None:
-    # 95x55 → 94x54: и уменьшение (1 мм), и вытягивание (0.78%) — авто; вытягивание раньше.
-    plan = _pdf_plan((95.0, 55.0))
-    assert (plan.method, plan.decision) == (METHOD_STRETCH, ResampleDecision.AUTO_CORRECT)
-
-
-def test_auto_shrink_beats_confirmed_stretch() -> None:
-    # 96x56: вытягивание 1.54% (подтверждение), уменьшение 2 мм — авто.
-    assert _pdf_plan((96.0, 56.0)).method == METHOD_SHRINK
+def test_pdf_is_never_stretched() -> None:
+    # 89x51 и 95x55 раньше вытягивались (0.25%, 0.78%): теперь холст без масштаба.
+    for actual in ((89.0, 51.0), (95.0, 55.0), (96.0, 56.0), (100.0, 57.6)):
+        plan = _pdf_plan(actual)
+        assert plan.method == METHOD_CANVAS and plan.scale == (1.0, 1.0), actual
+        assert plan.decision == ResampleDecision.AUTO_CORRECT, actual
 
 
 def test_reveal_comes_first() -> None:
@@ -167,32 +158,44 @@ def test_reveal_comes_first() -> None:
     assert (plan.method, plan.decision) == (METHOD_REVEAL, ResampleDecision.AUTO_CORRECT)
 
 
-def test_enlarging_fill_is_labelled_fill() -> None:
+def test_order_26306196_page_without_bleed_is_never_stretched() -> None:
+    # Файл ровно в формат (630×434) без вылетов, нужно 634×438. Раньше — вытягивание
+    # 100.6% × 100.9%. Если Callas-вылеты не подошли, остаётся белое поле 2 мм, масштаб 1.0.
+    plan = _pdf_plan((630.0, 434.0), expected=(634.0, 438.0))
+    assert plan.method == METHOD_CANVAS and plan.decision == ResampleDecision.AUTO_CORRECT
+    assert plan.scale == (1.0, 1.0) and plan.distortion_pct == 0.0
+    assert plan.enlarge_mm == pytest.approx((2.0, 2.0))
+    config = build_resize_quickfix({1: plan, 2: plan}, 2.0)
+    assert [fix["quickfix"] for fix in config["quickfixes"]] == ["set_page_box", "set_page_box"]
+    media = config["quickfixes"][0]["instructions"][0]
+    assert (media["which_box"], media["left"], media["bottom"], media["right"], media["top"]) == (
+        "MediaBox", 2.0, 2.0, 2.0, 2.0,
+    )
+
+
+def test_smaller_page_gets_white_margins_not_enlarged() -> None:
     plan = _pdf_plan((89.0, 52.0))
-    assert plan.method == METHOD_FILL and plan.scale[0] > 1
-
-
-def test_large_shrinking_stretch_needs_confirmation() -> None:
-    # 100x57.6: вытягивание ~0.3% уменьшило бы страницу на 6 мм без подтверждения.
-    plan = _pdf_plan((100.0, 57.6))
-    assert plan.decision == ResampleDecision.ASK_CONFIRMATION
-    assert plan.method == METHOD_STRETCH
+    assert plan.method == METHOD_CANVAS and plan.scale == (1.0, 1.0)
+    assert plan.enlarge_mm == pytest.approx((2.5, 1.0))  # белое поле с каждой стороны
 
 
 def test_side_equal_to_format_within_noise_is_not_a_shrink() -> None:
-    # 605 × 400.00001 → 600 × 400: обрезка/вытягивание, а не уменьшение на 5 мм.
+    # 605 × 400.00001 → 600 × 400: обрезка 2.5 мм с края, а не уменьшение на 5 мм.
     assert analyze_resample((94.00001, 56.0), TARGET, (300.0, 300.0)).decision == (
         ResampleDecision.AUTO_CORRECT
     )
     plan = _pdf_plan((605.0, 400.00001), expected=(600.0, 400.0))
-    assert (plan.method, plan.decision) == (METHOD_STRETCH, ResampleDecision.AUTO_CORRECT)
+    assert (plan.method, plan.decision) == (METHOD_CANVAS, ResampleDecision.AUTO_CORRECT)
 
 
-def test_shrink_quickfix_uses_fit_mode_and_fits_variable_limit() -> None:
-    shrink = _pdf_plan((96.0, 56.0))
-    config = build_resize_quickfix({1: shrink, 2: _pdf_plan((89.0, 51.0))}, 2.0)
+def test_rescue_and_canvas_quickfix_use_own_instructions_and_fit_variable_limit() -> None:
+    rescue = _pdf_plan((188.0, 108.0), dpi=150.0)
+    canvas = _pdf_plan((89.0, 51.0))
+    config = build_resize_quickfix({1: rescue, 2: canvas}, 2.0)
+    kinds = [fix["quickfix"] for fix in config["quickfixes"]]
+    assert kinds == ["scale_pages", "set_page_box", "set_page_box"]
     modes = [i["page_scale_mode"] for i in config["quickfixes"][0]["instructions"]]
-    assert modes == ["fit_from_outside_cut_page", "stretch_to_fill"]
+    assert modes == ["fit_from_outside_cut_page"]
     assert len(quickfix_variable(config)) <= MAX_VARIABLE_LENGTH
 
 
@@ -215,28 +218,45 @@ def _processor(**kwargs) -> BatchProcessor:
     return BatchProcessor(Path("input"), Path("output"), **kwargs)
 
 
-def test_raster_auto_shrink_sets_size_fix_instead_of_warning() -> None:
+def test_raster_auto_crop_sets_size_fix_instead_of_warning() -> None:
     check = _raster((96.0, 56.0))
     _processor()._validate_file(check)
 
     assert check.needs_resample and check.resample_decision == "auto_correct"
+    assert check.canvas_correction and check.resample_scale == 1.0
     assert check.size_fix == {
-        "method": "shrink", "auto": True, "from_mm": [96.0, 56.0], "to_mm": [94.0, 54.0],
+        "method": "canvas", "auto": True, "from_mm": [96.0, 56.0], "to_mm": [94.0, 54.0],
         "detail": check.size_fix["detail"],
     }
-    assert "уменьшение" in check.size_fix["detail"] and "обрезка" in check.size_fix["detail"]
+    assert "обрезка" in check.size_fix["detail"] and "уменьшение" not in check.size_fix["detail"]
     assert not any("скорректирован" in warning for warning in check.warnings)
 
 
-def test_raster_auto_enlarge_is_marked_fill() -> None:
+def test_raster_smaller_than_format_gets_white_margins_not_enlarged() -> None:
     check = _raster((92.0, 52.0))
     _processor()._validate_file(check)
-    assert check.size_fix["method"] == "fill" and check.size_fix["auto"] is True
-    assert "увеличение" in check.size_fix["detail"]
+    assert check.canvas_correction and check.resample_scale == 1.0
+    assert check.size_fix["method"] == "canvas" and check.size_fix["auto"] is True
+    assert "белые поля" in check.size_fix["detail"] and "увеличение" not in check.size_fix["detail"]
 
 
-def test_raster_big_shrink_asks_and_confirmation_marks_size_fix() -> None:
-    check = _raster((98.0, 58.0))
+def test_low_resolution_raster_bigger_than_format_is_shrunk_to_reach_min_dpi() -> None:
+    # Макет 188x108 мм при 150 DPI — тот же 94x54 при 300 DPI: масштаб поднимает разрешение.
+    check = _raster((188.0, 108.0), dpi=150.0)
+    _processor()._validate_file(check)
+    assert check.resample_decision == "auto_correct" and not check.canvas_correction
+    assert check.resample_scale < 1.0
+    assert check.size_fix["method"] == "shrink" and "уменьшение" in check.size_fix["detail"]
+
+
+def test_normal_resolution_raster_twice_the_format_is_rejected_not_shrunk() -> None:
+    check = _raster((188.0, 108.0), dpi=300.0)
+    _processor()._validate_file(check)
+    assert check.resample_decision == "reject" and not check.needs_resample
+
+
+def test_raster_big_crop_asks_and_confirmation_marks_size_fix() -> None:
+    check = _raster((103.0, 63.0))
     _processor()._validate_file(check)
 
     assert check.resample_decision == "ask_confirmation"
@@ -245,7 +265,7 @@ def test_raster_big_shrink_asks_and_confirmation_marks_size_fix() -> None:
 
     BatchProcessor.confirm_resample(check, True)
     assert check.needs_resample
-    assert check.size_fix["method"] == "shrink" and check.size_fix["auto"] is False
+    assert check.size_fix["method"] == "canvas" and check.size_fix["auto"] is False
     assert "подтверждено оператором" in check.size_fix["detail"]
     assert not any("подтверждена" in warning for warning in check.warnings)
 
@@ -259,24 +279,24 @@ def test_raster_far_bigger_than_format_is_an_error_not_a_confirmation() -> None:
     assert not check.needs_resample and check.size_fix is None
     assert not any("требуется подтверждение" in warning for warning in check.warnings)
     assert any(
-        error.startswith("размер 297.0x420.0 мм; ожидается") and "больше предела 10%" in error
+        error.startswith("размер 297.0x420.0 мм; ожидается") and "пришлите макет нужного размера" in error
         for error in check.errors
     )
 
 
 def test_raster_rejected_confirmation_leaves_no_mark() -> None:
-    check = _raster((98.0, 58.0))
+    check = _raster((103.0, 63.0))
     _processor()._validate_file(check)
     BatchProcessor.confirm_resample(check, False)
     assert check.size_fix is None
     assert check.resample_decision == "reject" and check.errors
 
 
-def test_profile_shrink_limit_is_used_by_processor() -> None:
-    profile = replace(get_profile("digital"), shrink_auto_mm=5.0)
-    check = _raster((98.0, 58.0))
-    _processor(profile=profile)._validate_file(check)
+def test_crop_up_to_four_mm_per_edge_is_automatic() -> None:
+    check = _raster((98.0, 58.0))  # 2 мм с края
+    _processor()._validate_file(check)
     assert check.resample_decision == "auto_correct" and check.size_fix["auto"] is True
+    assert check.size_fix["method"] == "canvas"
 
 
 def test_ask_policy_demotes_auto_correction_without_mark() -> None:
@@ -320,22 +340,22 @@ def _fake_resizer(source, target, page_plans, bleed_mm, label):  # pragma: no co
     raise AssertionError("resize is not expected during inspection")
 
 
-def test_pdf_stretch_size_fix_on_large_format(tmp_path: Path) -> None:
+def test_pdf_large_format_small_oversize_is_cropped_not_stretched(tmp_path: Path) -> None:
     pdf = tmp_path / "job_(596x396)_4-0_(1-100)_input.pdf"
     _make_pdf(pdf, [(605.0, 400.0)])
 
     item = BatchProcessor(tmp_path, tmp_path / "out", pdf_resizer=_fake_resizer).inspect_orders()[0].files[0]
 
     assert item.resample_decision == "auto_correct", (item.errors, item.warnings, item.resample_reason)
-    assert item.size_fix["method"] == "stretch" and item.size_fix["auto"] is True
+    assert item.size_fix["method"] == "canvas" and item.size_fix["auto"] is True
     assert item.size_fix["from_mm"] == [605.0, 400.0] and item.size_fix["to_mm"] == [600.0, 400.0]
-    assert "вытягивание" in item.size_fix["detail"]
+    assert "обрезка" in item.size_fix["detail"] and "вытягивание" not in item.size_fix["detail"]
     assert not any("скорректирован" in warning for warning in item.warnings)
 
 
-def test_pdf_big_shrink_asks_then_confirmation_marks_size_fix(tmp_path: Path) -> None:
+def test_pdf_big_crop_asks_then_confirmation_marks_size_fix(tmp_path: Path) -> None:
     pdf = tmp_path / "job_(90x50)_4-4_(1-100).pdf"
-    _make_pdf(pdf, [(98.7, 56.7), (98.7, 56.7)])
+    _make_pdf(pdf, [(104.0, 64.0), (104.0, 64.0)])
 
     item = BatchProcessor(tmp_path, tmp_path / "out", pdf_resizer=_fake_resizer).inspect_orders()[0].files[0]
 
@@ -344,6 +364,6 @@ def test_pdf_big_shrink_asks_then_confirmation_marks_size_fix(tmp_path: Path) ->
     assert any(w.startswith("PDF: требуется подтверждение коррекции") for w in item.warnings)
 
     BatchProcessor.confirm_resample(item, True)
-    assert item.size_fix["method"] == "shrink" and item.size_fix["auto"] is False
-    assert item.size_fix["from_mm"] == [98.7, 56.7] and item.size_fix["to_mm"] == [94.0, 54.0]
+    assert item.size_fix["method"] == "canvas" and item.size_fix["auto"] is False
+    assert item.size_fix["from_mm"] == [104.0, 64.0] and item.size_fix["to_mm"] == [94.0, 54.0]
     assert "стр. 1" in item.size_fix["detail"] and "стр. 2" in item.size_fix["detail"]

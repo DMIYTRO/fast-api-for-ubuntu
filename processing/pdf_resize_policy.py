@@ -1,36 +1,32 @@
 """Коррекция размера страниц PDF через QuickFix callas pdfToolbox.
 
-Для каждой страницы выбирается наименее разрушительный способ (по порядку):
+Макет никогда не растягивается и не ужимается ради размера. Для каждой страницы
+выбирается наименее разрушительный способ (по порядку):
 
 1. ``reveal`` — страница меньше формата, а фоновый объект уже заходит за её край:
    страница раздвигается (``enlarge_pages``) и скрытые вылеты становятся видимыми.
    Содержимое не масштабируется, DPI не меняется.
-2. ``stretch`` — неравномерное масштабирование (``scale_pages`` ``stretch_to_fill``),
-   только при малом искажении пропорций (пороги профиля ``pdf_stretch_*_pct``). При
-   равном решении вытягивание предпочтительнее уменьшения и обрезки. Кандидат с
-   искажением ~0 (< 0.01%) не рассматривается — это пропорциональный масштаб.
-   Вытягивание, уменьшающее страницу по обеим осям, подчиняется правилу уменьшения (п. 3).
-   На малых форматах редко проходит автоматически: на 94 мм обрезка 4 мм (предел авто) —
-   это ~4.3% искажения; на 600 мм 1% искажения — уже 6 мм обрезки.
-3. ``shrink`` — пропорциональное уменьшение (масштаб < 1) с центральной обрезкой
-   (``scale_pages`` ``fit_from_outside_cut_page``). Автоматически — только если страница
-   больше формата не более чем на ``shrink_auto_mm`` по каждой стороне или уменьшение
-   поднимает низкое разрешение до ``min_dpi`` (``analyze_resample``); иначе — с
-   подтверждением.
-4. ``fill`` — те же правила, что у растра (``analyze_resample``): пропорциональное
-   заполнение формата (увеличение или только обрезка) и центральная обрезка.
+2. ``shrink`` — единственное масштабирование: страница больше формата, а разрешение
+   картинок ниже ``min_dpi`` и пропорциональное уменьшение поднимает его до ``min_dpi``
+   (``low_dpi_rescue``, ``scale_pages fit_from_outside_cut_page``). Правила ``analyze_resample``.
+3. ``canvas`` — без масштабирования (``analyze_canvas``): лишнее обрезается по центру,
+   недостающее добавляется белым полем сдвигом MediaBox (``set_page_box``, знаковые
+   смещения краёв в ``PdfPagePlan.enlarge_mm``). Пределы на один край: до ``auto_crop_mm``
+   (4 мм) автоматически, до ``confirm_crop_mm`` (10 мм) с подтверждением оператора, больше —
+   отказ. Дорисовка вылетов Callas (``callas_auto_bleed``)
+   идёт до этой лестницы, при осмотре файла; сюда файл попадает, если она не подошла.
+
+Растяжение (``stretch``) и пропорциональное увеличение (``fill``) больше не строятся;
+константы и ветки QuickFix остались для чтения старых прогонов.
 
 Файлы с меткой «без масштабирования» в имени (``PrePressProfile.no_scale_name_markers``:
 ``(SRA3P)``, ``(SRA3)``, ``(BAN)``) не проходят лестницу: единственный способ —
-``canvas`` (``analyze_canvas``). MediaBox сдвигается от центра на половину разницы по
-каждой стороне (``set_page_box``): наружу — белые поля (незакрашенная область — бумага),
-внутрь — центральная обрезка. Содержимое не масштабируется и не поворачивается; reveal,
-stretch, shrink и fill не рассматриваются, даже если были бы мягче.
+``canvas``; reveal и исключение низкого разрешения не рассматриваются.
 
-Пороги «авто / подтверждение / отказ» общие с растром: прирост страницы при ``reveal``
-и обрезка при ``shrink``/``fill`` сравниваются с ``auto_crop_mm`` и ``confirm_crop_mm``.
-Изменение холста ``canvas`` сравнивается с теми же пределами (наибольший модуль разницы
-сторон). После любого способа BleedBox = MediaBox, TrimBox — внутрь на вылет, CropBox = MediaBox.
+Пороги reveal и ``canvas`` одинаковые и считаются на ОДИН край (прирост или обрезка делятся
+поровну): ``auto_crop_mm`` / ``confirm_crop_mm`` профиля (4 / 10 мм); у файлов с меткой —
+``canvas_auto_edge_mm`` / ``canvas_confirm_edge_mm``.
+После любого способа BleedBox = MediaBox, TrimBox — внутрь на вылет, CropBox = MediaBox.
 JSON применяет профиль «Image Magic/Apply QuickFix config» из переменной
 ``quickfix_config`` (``scripts/build_quickfix_profile.py``).
 """
@@ -50,7 +46,7 @@ from .resample_policy import (
     analyze_canvas,
     analyze_resample,
     is_shrink,
-    shrink_verdict,
+    low_dpi_rescue,
 )
 
 #: Имя переменной профиля, из которой QuickFix читает JSON.
@@ -66,11 +62,10 @@ METHOD_SHRINK = "shrink"
 # ``METHOD_CANVAS`` (из ``resample_policy``, общий с растром) — без масштабирования:
 # белые поля и/или центральная обрезка сдвигом MediaBox (только файлы с меткой
 # «без масштабирования» в имени).
-# При равном решении: показать скрытое → вытянуть (ничего не срезает) → уменьшить →
-# заполнить с обрезкой. ``canvas`` с остальными не соревнуется (у помеченного файла он
-# единственный кандидат) и стоит последним только для полноты порядка.
+# При равном решении: показать скрытое → уменьшить ради разрешения → холст (обрезка или
+# белые поля). ``stretch`` и ``fill`` не строятся, порядок оставлен для старых планов.
 _METHOD_ORDER = {
-    METHOD_REVEAL: 0, METHOD_STRETCH: 1, METHOD_SHRINK: 2, METHOD_FILL: 3, METHOD_CANVAS: 4,
+    METHOD_REVEAL: 0, METHOD_SHRINK: 1, METHOD_CANVAS: 2, METHOD_STRETCH: 3, METHOD_FILL: 4,
 }
 
 _EPSILON = 0.01
@@ -140,10 +135,11 @@ def page_min_dpi(images: Iterable[Any]) -> float:
     return min(values) if values else math.inf
 
 
-def _by_size(value_mm: float, limits: PdfResizeLimits) -> ResampleDecision:
-    if value_mm <= limits.auto_mm + _EPSILON:
+def _by_edge(edge_mm: float, limits: PdfResizeLimits) -> ResampleDecision:
+    """Решение по изменению на ОДНОМ крае страницы (пределы профиля ``auto_mm``/``confirm_mm``)."""
+    if edge_mm <= limits.auto_mm + _EPSILON:
         return ResampleDecision.AUTO_CORRECT
-    if value_mm <= limits.confirm_mm + _EPSILON:
+    if edge_mm <= limits.confirm_mm + _EPSILON:
         return ResampleDecision.ASK_CONFIRMATION
     return ResampleDecision.REJECT
 
@@ -173,7 +169,7 @@ def _reveal_plan(actual, target, dpi, hidden, limits) -> PdfPagePlan | None:
     side = (max(grow[0], 0.0) / 2.0, max(grow[1], 0.0) / 2.0)
     if not any(hx + _EPSILON >= side[0] and hy + _EPSILON >= side[1] for hx, hy in hidden):
         return None
-    decision = _by_size(max(grow), limits)
+    decision = _by_edge(max(side), limits)
     if decision == ResampleDecision.REJECT:
         return None
     return PdfPagePlan(
@@ -183,54 +179,24 @@ def _reveal_plan(actual, target, dpi, hidden, limits) -> PdfPagePlan | None:
     )
 
 
-def _stretch_plan(actual, target, dpi, limits) -> PdfPagePlan | None:
-    if limits.stretch_confirm_pct <= 0:
+def _rescue_plan(actual, target, dpi, limits) -> PdfPagePlan | None:
+    """Пропорциональное уменьшение страницы с низким разрешением (``low_dpi_rescue``)."""
+    if not low_dpi_rescue(actual, target, dpi, limits.min_dpi, limits.metadata_tolerance_mm):
         return None
-    scale = (target[0] / actual[0], target[1] / actual[1])
-    distortion = abs(scale[0] / scale[1] - 1.0) * 100.0
-    if distortion < _MIN_STRETCH_DISTORTION_PCT:
-        return None  # пропорциональный масштаб — это shrink/fill
-    effective = (dpi / scale[0], dpi / scale[1])
-    if min(effective) + _EPSILON < limits.min_dpi:
+    plan = _fill_plan(actual, target, dpi, limits)
+    if plan.method != METHOD_SHRINK or plan.decision == ResampleDecision.REJECT:
         return None
-    if distortion <= limits.stretch_auto_pct + 1e-6:
-        decision = ResampleDecision.AUTO_CORRECT
-    elif distortion <= limits.stretch_confirm_pct + 1e-6:
-        decision = ResampleDecision.ASK_CONFIRMATION
-    else:
-        return None
-    reason = (
-        f"вытягивание {scale[0] * 100:.1f}% × {scale[1] * 100:.1f}%: "
-        f"пропорции изменятся на {distortion:.2f}%"
-    )
-    if is_shrink(actual, target, limits.metadata_tolerance_mm):
-        # Вытягивание, которое уменьшает страницу по обеим осям, — тоже уменьшение:
-        # крупное без подтверждения не применяется, слишком крупное не применяется
-        # вовсе (те же правила, что у shrink).
-        verdict = shrink_verdict(
-            actual, target, dpi, min(effective), limits.min_dpi, limits.shrink_auto_mm,
-            limits.shrink_confirm_pct,
-        )
-        if verdict is not None and verdict[0] == ResampleDecision.REJECT:
-            return None
-        if (
-            decision == ResampleDecision.AUTO_CORRECT
-            and verdict is not None
-            and verdict[0] == ResampleDecision.ASK_CONFIRMATION
-        ):
-            decision, reason = verdict[0], f"{reason}; {verdict[1]}"
-    return PdfPagePlan(
-        decision, METHOD_STRETCH, target, scale, (0.0, 0.0), (0.0, 0.0), effective, reason,
-    )
+    return plan
 
 
-def _canvas_plan(actual, target, dpi, limits) -> PdfPagePlan:
+def _canvas_plan(actual, target, dpi, limits, *, marked: bool = False) -> PdfPagePlan:
+    """Холст: файл с меткой — пределы ``canvas_*``, остальные — ``auto_mm``/``confirm_mm`` (на край)."""
     plan = analyze_canvas(
         actual, target, (dpi, dpi),
         min_dpi=limits.min_dpi,
         metadata_tolerance_mm=limits.metadata_tolerance_mm,
-        auto_edge_mm=limits.canvas_auto_edge_mm,
-        confirm_edge_mm=limits.canvas_confirm_edge_mm,
+        auto_edge_mm=limits.canvas_auto_edge_mm if marked else limits.auto_mm,
+        confirm_edge_mm=limits.canvas_confirm_edge_mm if marked else limits.confirm_mm,
     )
     offset = ((target[0] - actual[0]) / 2.0, (target[1] - actual[1]) / 2.0)
     return PdfPagePlan(
@@ -250,7 +216,8 @@ def plan_pdf_page_resize(
     """Лучший план для страницы среди способов и двух ориентаций целевого формата.
 
     Сначала — мягчайшее решение (принять → авто → подтверждение → отказ), при равном —
-    способ по порядку reveal → stretch → shrink → fill, затем меньшая обрезка.
+    способ по порядку reveal → shrink (только низкое разрешение) → canvas, затем меньшее
+    изменение холста. Растяжения и пропорционального увеличения нет.
 
     50×90 и 90×50 равноправны: страница не поворачивается, ориентация цели берётся
     та, что ближе к странице.
@@ -263,7 +230,7 @@ def plan_pdf_page_resize(
     if no_scale:
         return min(
             (
-                _canvas_plan(actual_mm, target, min_page_dpi, limits)
+                _canvas_plan(actual_mm, target, min_page_dpi, limits, marked=True)
                 for target in (expected_mm, (expected_mm[1], expected_mm[0]))
             ),
             key=lambda plan: (
@@ -273,20 +240,23 @@ def plan_pdf_page_resize(
     hidden = tuple(hidden_margins_mm)
     candidates: list[PdfPagePlan] = []
     for target in (expected_mm, (expected_mm[1], expected_mm[0])):
-        fill = _fill_plan(actual_mm, target, min_page_dpi, limits)
-        candidates.append(fill)
-        if fill.decision == ResampleDecision.ACCEPT:
+        canvas = _canvas_plan(actual_mm, target, min_page_dpi, limits)
+        candidates.append(canvas)
+        if canvas.decision == ResampleDecision.ACCEPT:
             continue
         reveal = _reveal_plan(actual_mm, target, min_page_dpi, hidden, limits)
         if reveal is not None:
             candidates.append(reveal)
-        stretch = _stretch_plan(actual_mm, target, min_page_dpi, limits)
-        if stretch is not None:
-            candidates.append(stretch)
+        rescue = _rescue_plan(actual_mm, target, min_page_dpi, limits)
+        if rescue is not None:
+            candidates.append(rescue)
     return min(
         candidates,
         key=lambda plan: (
-            _DECISION_RANK[plan.decision], _METHOD_ORDER[plan.method], max(plan.crop_mm)
+            _DECISION_RANK[plan.decision],
+            _METHOD_ORDER[plan.method],
+            max(abs(value) for value in plan.enlarge_mm),
+            max(plan.crop_mm),
         ),
     )
 
