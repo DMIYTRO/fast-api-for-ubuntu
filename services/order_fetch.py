@@ -418,13 +418,21 @@ def _dst(fn: Callable, *args: Any, **kwargs: Any) -> Any:
 
 
 _libc = None
+_statx = None
 try:  # pragma: no branch - платформа
     _libc = ctypes.CDLL(ctypes.util.find_library("c") or None, use_errno=True)
     _renameat2 = getattr(_libc, "renameat2", None)
+    _statx = getattr(_libc, "statx", None)
 except OSError:  # pragma: no cover
     _renameat2 = None
 _AT_FDCWD = -100
 _RENAME_NOREPLACE = 1
+_AT_SYMLINK_NOFOLLOW = 0x100
+_AT_STATX_FORCE_SYNC = 0x2000
+_STATX_BUFFER_SIZE = 256  # sizeof(struct statx) в Linux ABI
+if _statx is not None:
+    _statx.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_uint, ctypes.c_void_p]
+    _statx.restype = ctypes.c_int
 _UNSUPPORTED = frozenset(
     getattr(errno, name)
     for name in ("EINVAL", "ENOSYS", "EOPNOTSUPP", "ENOTSUP")
@@ -444,6 +452,19 @@ def _rename_noreplace(src: Path, dst: Path) -> None:
         if code in _UNSUPPORTED:
             raise NotImplementedError
         raise OSError(code, os.strerror(code), str(dst))
+
+
+def _check_current_entry(path: Path) -> None:
+    """Проверить наличие записи, перечитав метаданные с SMB-сервера."""
+    if _statx is not None:
+        buffer = ctypes.create_string_buffer(_STATX_BUFFER_SIZE)
+        flags = _AT_SYMLINK_NOFOLLOW | _AT_STATX_FORCE_SYNC
+        if _statx(_AT_FDCWD, os.fsencode(path), flags, 0, buffer) == 0:
+            return
+        code = ctypes.get_errno()
+        if code != errno.ENOSYS:
+            raise OSError(code, os.strerror(code), str(path))
+    os.lstat(path)
 
 
 def commit_noreplace(tmp: Path, dest: Path) -> str:
@@ -930,7 +951,7 @@ class _Runner:
             try:
                 if task.alternate_destination is not None:
                     try:
-                        _dst(os.lstat, task.alternate_destination)
+                        _dst(_check_current_entry, task.alternate_destination)
                     except _SideError as exc:
                         if not isinstance(exc.error, FileNotFoundError):
                             raise

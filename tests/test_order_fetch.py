@@ -167,6 +167,39 @@ def test_existing_file_in_alternate_destination_is_not_duplicated(tmp_path):
     assert not (other / name).exists()
 
 
+@pytest.mark.skipif(order_fetch._statx is None, reason="requires Linux statx")
+def test_deleted_file_in_alternate_destination_does_not_block_move(tmp_path, monkeypatch):
+    auto = tmp_path / "offset" / "Auto"
+    other = auto.with_name("Other")
+    other.mkdir(parents=True)
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    name = "test_(90x50)_4-0_(1-26317580)_face.pdf"
+    source = make(auto / name, b"artwork")
+    old_destination = make(input_dir / name, b"artwork")
+    cached = old_destination.lstat()
+    old_destination.unlink()
+    original_lstat = os.lstat
+
+    def stale_lstat(path, *args, **kwargs):
+        if Path(path) == old_destination:
+            return cached
+        return original_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "lstat", stale_lstat)
+    config = config_for(
+        tmp_path, (auto,), input_dir,
+        auto_sources=(auto,), exclude_postpress=True,
+        order_info_fetcher=lambda _: [{"id": "26317580", "post_text": "Сверление: 2;"}],
+    )
+    result = run_fetch(config)
+    assert not result.failed
+    assert names(result.diverted) == [name]
+    assert (other / name).read_bytes() == b"artwork"
+    assert not source.exists()
+    assert not old_destination.exists()
+
+
 def test_zero_size_is_skipped_and_kept(tmp_path):
     src_a, _, dst = layout(tmp_path)
     empty = make(src_a / "empty.pdf", b"")
