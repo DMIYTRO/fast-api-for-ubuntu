@@ -62,11 +62,11 @@ NO_SPACE_ERRNOS = frozenset(
     getattr(errno, name) for name in ("ENOSPC", "EDQUOT") if hasattr(errno, name)
 )
 
+AUTO_SOURCE_PATHS = ("WORK/offset/ORDER/Auto", "WORK/digital/ORDER/Auto")
 DEFAULT_ROUTE_SOURCES = (
-    ("Auto", ("WORK/offset/ORDER/Auto", "WORK/digital/ORDER/Auto"), ""),
+    ("Auto", AUTO_SOURCE_PATHS, ""),
     ("CorelDRAW", ("WORK/digital/ORDER/CorelDRAW", "WORK/offset/ORDER/CorelDRAW"), "CorelDRAW"),
 )
-DIGITAL_AUTO = Path("WORK/digital/ORDER/Auto")
 DIVERSION_REASONS = {
     "rework": "Доработка макета",
     "postpress": "Постработы кроме ламинации",
@@ -97,7 +97,7 @@ class FetchConfig:
     # Окно стабильности: последний stat исходника — не раньше, чем через столько секунд
     # после stat сканирования (атрибуты CIFS кэшируются, дописываемый файл иначе не виден).
     stable_seconds: float = 2.0
-    digital_auto_source: Path | None = None
+    auto_sources: tuple[Path, ...] = ()
     exclude_rework: bool = False
     exclude_postpress: bool = False
     order_info_fetcher: OrderInfoFetcher | None = None
@@ -213,7 +213,7 @@ def fetch_config_from_settings(
         require_mount_root=source_root if getattr(settings, "fetch_require_mount", True) else None,
         log_path=Path(log_path),
         stable_seconds=max(0.0, float(getattr(settings, "fetch_stable_seconds", 2.0))),
-        digital_auto_source=source_root / DIGITAL_AUTO,
+        auto_sources=tuple(source_root / path for path in AUTO_SOURCE_PATHS),
         exclude_rework=getattr(settings, "fetch_exclude_rework", False),
         exclude_postpress=getattr(settings, "fetch_exclude_postpress", False),
         order_info_fetcher=order_info_fetcher,
@@ -652,19 +652,18 @@ def scan_fetch(
                 logger.error("job=%s ROUTE_UNAVAILABLE %s: ни один источник не прочитан", job, route.label)
         plan.source_errors.extend(route_errors)
     if not cancel.is_set() and (config.exclude_rework or config.exclude_postpress):
-        _route_digital_orders(plan, config, job)
+        _route_auto_orders(plan, config, job)
     _warn_cross_destination(plan, config, job)
     return plan
 
 
-def _route_digital_orders(plan: FetchPlan, config: FetchConfig, job: str) -> None:
+def _route_auto_orders(plan: FetchPlan, config: FetchConfig, job: str) -> None:
     from services.order_fetch_policy import classify_fetch_files
 
-    source = config.digital_auto_source
-    candidates = [task for task in plan.tasks if task.source.parent == source]
-    if not candidates or source is None:
+    other_by_source = {source: source.with_name("Other") for source in config.auto_sources}
+    candidates = [task for task in plan.tasks if task.source.parent in other_by_source]
+    if not candidates:
         return
-    other = source.with_name("Other")
     decisions = {}
     if config.order_info_fetcher is not None:
         decisions = classify_fetch_files(
@@ -674,16 +673,18 @@ def _route_digital_orders(plan: FetchPlan, config: FetchConfig, job: str) -> Non
             exclude_postpress=config.exclude_postpress,
         )
     kept: list[_Task] = []
-    other_available = not any(decisions.values()) or (other.is_dir() and not other.is_symlink())
+    targets = {other_by_source[task.source.parent] for task in candidates if decisions.get(task.name)}
+    unavailable = {target for target in targets if not target.is_dir() or target.is_symlink()}
     for task in plan.tasks:
-        if task.source.parent != source:
+        other = other_by_source.get(task.source.parent)
+        if other is None:
             kept.append(task)
             continue
         decision = decisions.get(task.name)
         if decision is None:
             reason = "Не удалось определить постработы или доработку по данным Сборки — файл оставлен в Auto"
             code = "order_metadata_unavailable"
-        elif decision and not other_available:
+        elif decision and other in unavailable:
             reason = f"Папка для исключённых заказов недоступна: {other} — файл оставлен в Auto"
             code = "other_unavailable"
         elif decision:

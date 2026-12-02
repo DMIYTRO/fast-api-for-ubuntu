@@ -171,6 +171,8 @@ def test_primary_fetch_routes_whole_kit_and_moves_regular_orders(make_client, tm
     other.mkdir()
     offset = source_root / "WORK/offset/ORDER/Auto"
     offset.mkdir(parents=True)
+    offset_other = offset.with_name("Other")
+    offset_other.mkdir()
     input_dir = tmp_path / "input"
     input_dir.mkdir()
     member = "test_(90x50)_4-4_(1-26317581)_2_back.pdf"
@@ -178,9 +180,11 @@ def test_primary_fetch_routes_whole_kit_and_moves_regular_orders(make_client, tm
     lamination = "test_(90x50)_4-0_(1-26316564)_face.pdf"
     unknown = "test_(90x50)_4-0_(1-26316565)_face.pdf"
     offset_name = "test_(90x50)_4-0_(1-26300000)_face.pdf"
+    offset_lamination = "test_(90x50)_4-0_(1-26300001)_face.pdf"
     for name in (member, head, lamination, unknown):
         (auto / name).write_bytes(name.encode())
     (offset / offset_name).write_bytes(b"offset job")
+    (offset / offset_lamination).write_bytes(b"offset lamination")
     calls = []
 
     def fetch(ids):
@@ -189,6 +193,8 @@ def test_primary_fetch_routes_whole_kit_and_moves_regular_orders(make_client, tm
             {"id": "26317580", "post_text": "доработка макета: ; скругление углов : 4;",
              "sets_array": [{"id": "26317581"}]},
             {"id": "26316564", "post_text": "Рулонна ламінація Глянцева;"},
+            {"id": "26300000", "post_text": "Сгиб : 1;"},
+            {"id": "26300001", "post_text": "Ламинация;"},
         ]
 
     monkeypatch.setattr(control_panel, "build_order_info_fetcher", lambda *_args, **_kwargs: fetch)
@@ -203,19 +209,23 @@ def test_primary_fetch_routes_whole_kit_and_moves_regular_orders(make_client, tm
     snapshot = client.get("/api/order-fetch").json()
     assert snapshot["state"] == "done"
     result = snapshot["result"]
-    assert {item["name"] for item in result["moved"]} == {lamination, offset_name}
+    assert {item["name"] for item in result["moved"]} == {lamination, offset_lamination}
     assert {item["name"]: item["code"] for item in result["diverted"]} == {
-        head: "rework_and_postpress", member: "rework_and_postpress",
+        head: "rework_and_postpress", member: "rework_and_postpress", offset_name: "postpress",
     }
     assert [(item["name"], item["code"]) for item in result["failed"]] == [
         (unknown, "order_metadata_unavailable"),
     ]
-    assert calls == [{"26317580", "26317581", "26316564", "26316565"}]
+    assert calls == [{"26317580", "26317581", "26316564", "26316565", "26300000", "26300001"}]
     for name in (head, member):
         assert (other / name).read_bytes() == name.encode()
         assert not (input_dir / name).exists()
     assert set(path.name for path in auto.iterdir()) == {unknown}
-    assert not (offset / offset_name).exists()
+    assert not list(offset.iterdir())
+    assert (offset_other / offset_name).read_bytes() == b"offset job"
+    assert not (other / offset_name).exists()
+    assert not (input_dir / offset_name).exists()
+    assert (input_dir / offset_lamination).read_bytes() == b"offset lamination"
     assert (input_dir / lamination).read_bytes() == lamination.encode()
 
 

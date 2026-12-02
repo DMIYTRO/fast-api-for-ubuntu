@@ -120,19 +120,20 @@ def test_moves_files_and_verifies(tmp_path):
     assert set(data["moved"][0]) == {"name", "source", "destination", "size", "reason", "code"}
 
 
+@pytest.mark.parametrize("medium", ["digital", "offset"])
 @pytest.mark.parametrize("other_exists", [True, False])
-def test_other_unavailable_or_conflicting_keeps_source(tmp_path, other_exists):
-    digital = tmp_path / "digital" / "Auto"
-    other = digital.with_name("Other")
+def test_other_unavailable_or_conflicting_keeps_source(tmp_path, medium, other_exists):
+    auto = tmp_path / medium / "Auto"
+    other = auto.with_name("Other")
     input_dir = tmp_path / "input"
     input_dir.mkdir()
     name = "test_(90x50)_4-0_(1-26317580)_face.pdf"
-    source = make(digital / name, b"artwork")
+    source = make(auto / name, b"artwork")
     if other_exists:
         make(other / name, b"different")
     config = config_for(
-        tmp_path, (digital,), input_dir,
-        digital_auto_source=digital, exclude_postpress=True,
+        tmp_path, (auto,), input_dir,
+        auto_sources=(auto,), exclude_postpress=True,
         order_info_fetcher=lambda _: [{"id": "26317580", "post_text": "скругление углов : 4;"}],
     )
     result = run_fetch(config)
@@ -157,7 +158,7 @@ def test_existing_file_in_alternate_destination_is_not_duplicated(tmp_path):
     existing = make(input_dir / name, b"artwork")
     config = config_for(
         tmp_path, (digital,), input_dir,
-        digital_auto_source=digital, exclude_postpress=True,
+        auto_sources=(digital,), exclude_postpress=True,
         order_info_fetcher=lambda _: [{"id": "26317580", "post_text": "сгиб : 1;"}],
     )
     result = run_fetch(config)
