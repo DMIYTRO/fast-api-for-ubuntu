@@ -30,6 +30,7 @@ from .resample_policy import (
     ResampleDecision,
     analyze_canvas,
     analyze_resample,
+    analyze_size_without_stretch,
     canvas_change_text,
     is_shrink,
 )
@@ -150,13 +151,13 @@ def _is_pdf_content(item: FileCheck) -> bool:
 
 
 def _is_canvas_correction(item: FileCheck) -> bool:
-    """Коррекция растра «без масштабирования» (белые поля / обрезка в исходном DPI).
+    """Коррекция растра без масштабирования (белые поля / обрезка в исходном DPI).
 
     Уменьшение высокого DPI (``downsampled_from_dpi``) — не коррекция размера и идёт
     обычным ресемплингом.
     """
     return bool(
-        item.no_scale
+        item.canvas_correction
         and item.needs_resample
         and item.resample_target_mm
         and item.downsampled_from_dpi is None
@@ -1033,8 +1034,10 @@ class BatchProcessor:
                 for target in (expected, (expected[1], expected[0]))
             ]
         else:
+            # Без растяжения и ужатия: лишнее обрезается, недостающее — белое поле;
+            # масштаб только у макета с низким разрешением (``low_dpi_rescue``).
             plans = [
-                analyze_resample(
+                analyze_size_without_stretch(
                     actual,
                     target,
                     source_dpi,
@@ -1042,7 +1045,8 @@ class BatchProcessor:
                     metadata_tolerance_mm=self.profile.metadata_tolerance_mm,
                     auto_crop_mm=self.profile.auto_crop_mm,
                     confirm_crop_mm=self.profile.confirm_crop_mm,
-                    allow_rotation=False,
+                    canvas_auto_edge_mm=self.profile.auto_crop_mm,
+                    canvas_confirm_edge_mm=self.profile.confirm_crop_mm,
                     shrink_auto_mm=self.profile.shrink_auto_mm,
                     shrink_confirm_pct=self.profile.shrink_confirm_pct,
                 )
@@ -1054,17 +1058,16 @@ class BatchProcessor:
             ResampleDecision.ASK_CONFIRMATION: 2,
             ResampleDecision.REJECT: 3,
         }
-        if check.no_scale:
-            # Холст: при равном решении — меньшее изменение размера (поля или обрезка).
-            plan = min(
-                plans,
-                key=lambda value: (
-                    decision_rank[value.decision],
-                    max(abs(value.target_mm[i] - actual[i]) for i in (0, 1)),
-                ),
-            )
-        else:
-            plan = min(plans, key=lambda value: (decision_rank[value.decision], max(value.crop_mm)))
+        # Холст (метка или план без масштаба): при равном решении — меньшее изменение размера.
+        plan = min(
+            plans,
+            key=lambda value: (
+                decision_rank[value.decision],
+                max(abs(value.target_mm[i] - actual[i]) for i in (0, 1)),
+            ),
+        )
+        canvas = check.no_scale or plan.scale >= 1.0 - 1e-9
+        check.canvas_correction = canvas and plan.decision != ResampleDecision.ACCEPT
         expected = plan.target_mm
         check.resample_decision = plan.decision.value
         check.resample_reason = plan.reason
@@ -1083,7 +1086,7 @@ class BatchProcessor:
                 decision=ResampleDecision.ASK_CONFIRMATION,
                 reason=(
                     f"коррекция {canvas_change_text(actual, expected)} требует подтверждения пользователя"
-                    if check.no_scale
+                    if canvas
                     else "пропорциональная коррекция требует подтверждения пользователя"
                 ),
             )
@@ -1092,7 +1095,7 @@ class BatchProcessor:
 
         crop_text = (
             canvas_change_text(actual, expected)
-            if check.no_scale
+            if canvas
             else f"обрезка {plan.crop_mm[0]:.2f}x{plan.crop_mm[1]:.2f} мм"
         )
         rotation_text = f", поворот на {plan.rotation_degrees}°" if plan.rotation_degrees else ""
@@ -1185,7 +1188,7 @@ class BatchProcessor:
         if target is None or check.actual_width_mm is None or check.actual_height_mm is None:
             return None
         actual = (check.actual_width_mm, check.actual_height_mm)
-        if check.no_scale:
+        if check.canvas_correction:
             # Без масштабирования: белые поля и/или центральная обрезка, без поворота.
             detail = (
                 f"{actual[0]:.1f}x{actual[1]:.1f} → {target[0]:.1f}x{target[1]:.1f} мм: "

@@ -176,25 +176,25 @@ def test_ask_mode_confirmation_then_applies_correction():
 
 def test_ask_mode_still_accepts_metadata_noise_and_rejects_above_cap():
     assert _validate((94.0, 54.05), "ask").resample_decision == "accept"
-    rejected = _validate((94.0, 65.0), "ask")
+    rejected = _validate((94.0, 80.0), "ask")  # 13 мм с края > 10
     assert rejected.resample_decision == "reject"
-    assert any("максимум коррекции 10.0 мм" in error for error in rejected.errors)
+    assert any("максимум коррекции 10.0 мм с каждого края" in error for error in rejected.errors)
 
 
 def test_auto_mode_asks_operator_between_limit_and_cap():
-    check = _validate((94.0, 59.0), "auto")  # обрезка 5 мм: больше 4, не больше 10
+    check = _validate((94.0, 64.0), "auto")  # 5 мм с края: больше 4, не больше 10 (пределы на край)
 
     assert check.resample_decision == "ask_confirmation"
     assert check.needs_resample is False
     assert not check.passed
     assert any("требуется подтверждение" in warning for warning in check.warnings)
-    assert _validate((94.0, 65.0), "auto").resample_decision == "reject"
+    assert _validate((94.0, 80.0), "auto").resample_decision == "reject"
 
 
 def test_custom_profile_limits_are_used_by_processor():
     profile = get_profile("digital").with_correction_limit(1.0, 3.0)
 
-    assert _validate((94.0, 57.5), "auto", profile).resample_decision == "reject"
+    assert _validate((94.0, 62.0), "auto", profile).resample_decision == "reject"  # 4 мм с края > 3
     assert _validate((94.0, 56.5), "auto", profile).resample_decision == "ask_confirmation"
     assert _validate((94.0, 54.8), "auto", profile).resample_decision == "auto_correct"
 

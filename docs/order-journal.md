@@ -108,7 +108,7 @@ PitStop); `introduced_by_fix` / `baseline_occurrences` — частично до
 | `auto:icc_removed` | снят ICC-профиль (при RGB→CMYK или отдельно: `data.reason = "icc"`) |
 | `auto:output_intent_removed` | удалён выходной профиль (OutputIntent) |
 | `auto:color_conversion:<rgb\|icc>` + `outcome: failed` / `skipped` | конвертация не удалась (PDF без изменений, `severity: warning`) / пропущена (`data.skip_reason`, напр. `lab`, `output_intent`) |
-| `auto:size_fix:<method>` | автоматическая коррекция размера: `bleed` («Добавлены поля вылета (Callas)»), `reveal`, `stretch`, `shrink`, `fill`, `canvas`, `callas`; `data.from_mm` / `to_mm`, `detail` — описание |
+| `auto:size_fix:<method>` | автоматическая коррекция размера: `bleed` («Добавлены поля вылета (Callas)»), `reveal`, `canvas` (обрезка или белые поля без масштаба), `shrink` (только низкое разрешение), `callas`; `stretch` и `fill` остались только в старых прогонах; `data.from_mm` / `to_mm`, `detail` — описание |
 | `auto:callas_source_fix:<plan>` | автоматически принятое исправление Callas исходника без отметки размера |
 | `auto:tiff_flatten` | слои TIFF сведены (`data.visible_layers`, `hidden_layers`, `strategy`) |
 | `auto:dpi_downsample` | разрешение растра уменьшено (`data.from_dpi`, `target_dpi`) |

@@ -83,6 +83,10 @@ class FileCheck:
     # Имя файла содержит метку «без масштабирования» (``PrePressProfile.is_no_scale_name``):
     # коррекция размера — только белые поля и/или центральная обрезка (способ ``canvas``).
     no_scale: bool = False
+    # Размер растра исправлен холстом (обрезка или белые поля, без масштаба, исходный DPI):
+    # так для файла с меткой «без масштабирования» и для любого файла без исключения
+    # «низкое разрешение» (``analyze_size_without_stretch``).
+    canvas_correction: bool = False
     # Ожидаемый размер файла с вылетами, мм (``PrePressProfile.expected_size_mm``): формат из
     # имени + вылеты или эталон по метке ((SRA3) 314×434, (SRA3P) 324×471).
     expected_mm: Optional[tuple[float, float]] = None
