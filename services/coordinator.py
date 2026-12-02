@@ -473,6 +473,20 @@ class RunCoordinator:
         """Id of the run currently owning the worker; no aggregate load."""
         return self._active_run_id
 
+    def has_unsettled_run(self) -> bool:
+        """Есть ли проверка, которая ещё идёт, стоит в очереди или ждёт решения оператора.
+
+        Запуск в ``waiting_confirmation`` освобождает воркер, но его заказы ещё не
+        закрыты, поэтому ``_active_run_id`` для таймера «Получить заказ» не годится.
+        """
+        with self._lock:
+            if self._active_run_id is not None or self._pending_runs or self._pending_resumes:
+                return True
+            return any(
+                context.run.get("status") not in TERMINAL_RUN_STATUSES
+                for context in self._contexts.values()
+            )
+
     def get_active_run_summary(self) -> dict[str, Any] | None:
         """Summary (no orders) of the active run; cheap, lock-free."""
         run_id = self._active_run_id

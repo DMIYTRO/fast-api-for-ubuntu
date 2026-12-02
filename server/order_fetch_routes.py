@@ -11,14 +11,24 @@ import logging
 from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel
 
 from server.errors import APIError
+from server.schemas import CheckOptions
 from services.order_fetch import FetchAlreadyRunning
 
 logger = logging.getLogger("image_magic.order_fetch.api")
 
 RUNNING_MESSAGE = "Получение заказов уже идёт"
 DISABLED_MESSAGE = "Получение заказов недоступно: сервис не настроен."
+AUTO_DISABLED_MESSAGE = "Таймер получения заказов недоступен: он отключён в настройках."
+AUTO_OPTIONS_MESSAGE = "Для включения таймера передайте параметры проверки."
+
+
+class AutoFetchRequest(BaseModel):
+    enabled: bool
+    # Параметры проверки, которую таймер запускает после каждого получения (как «Новая проверка»).
+    options: CheckOptions | None = None
 
 
 def _service(request: Request) -> Any:
@@ -28,7 +38,20 @@ def _service(request: Request) -> Any:
     return service
 
 
-def create_order_fetch_router(*, protected: Callable[..., Any]) -> APIRouter:
+def _auto_service(request: Request) -> Any:
+    service = getattr(request.app.state, "auto_fetch_service", None)
+    if service is None:
+        raise APIError(404, "auto_fetch_disabled", AUTO_DISABLED_MESSAGE)
+    return service
+
+
+def create_order_fetch_router(
+    *,
+    protected: Callable[..., Any],
+    prepare_auto_options: Callable[[Request, CheckOptions], dict[str, Any]] | None = None,
+) -> APIRouter:
+    """``prepare_auto_options`` проверяет параметры проверки таймера (профиль, папка) и
+    возвращает их словарём; без него таймер принимает параметры как есть."""
     router = APIRouter()
 
     @router.post("/api/order-fetch", status_code=202, dependencies=[Depends(protected)])
@@ -50,5 +73,25 @@ def create_order_fetch_router(*, protected: Callable[..., Any]) -> APIRouter:
     def order_fetch_status(request: Request) -> dict[str, Any]:
         snapshot = _service(request).status()
         return snapshot if snapshot is not None else {"state": "idle"}
+
+    @router.get("/api/order-fetch/auto", dependencies=[Depends(protected)])
+    def auto_fetch_status(request: Request) -> dict[str, Any]:
+        return _auto_service(request).snapshot()
+
+    @router.put("/api/order-fetch/auto", dependencies=[Depends(protected)])
+    def auto_fetch_switch(request: Request, body: AutoFetchRequest) -> dict[str, Any]:
+        service = _auto_service(request)
+        if not body.enabled:
+            logger.info("auto_fetch.switched enabled=false")
+            return service.disable()
+        if body.options is None:
+            raise APIError(422, "auto_fetch_options_required", AUTO_OPTIONS_MESSAGE)
+        options = (
+            prepare_auto_options(request, body.options)
+            if prepare_auto_options is not None
+            else body.options.model_dump()
+        )
+        logger.info("auto_fetch.switched enabled=true")
+        return service.enable(options)
 
     return router

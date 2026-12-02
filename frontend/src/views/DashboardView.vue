@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { useAuthStore } from "../stores/auth.js";
 import { useChecksStore } from "../stores/checks.js";
 import { useOrderFetchStore } from "../stores/orderFetch.js";
+import { useAutoFetchStore } from "../stores/autoFetch.js";
 import { useKitsStore } from "../stores/kits.js";
 import { orderIdentity } from "../stores/orderIdentity.js";
 import AppHeader from "../components/AppHeader.vue";
@@ -17,9 +18,9 @@ import KitCard from "../components/KitCard.vue";
 import ActionBar from "../components/ActionBar.vue";
 import { actionToast } from "../components/actionResult.js";
 import { printSummaryView } from "../stores/printSummary.js";
-import { isFetchRunning, summarizeFetch } from "../services/orderFetch.js";
+import { autoFetchLabel, isFetchRunning, summarizeFetch } from "../services/orderFetch.js";
 
-const auth = useAuthStore(); const checks = useChecksStore(); const kits = useKitsStore(); const orderFetch = useOrderFetchStore(); const router = useRouter();
+const auth = useAuthStore(); const checks = useChecksStore(); const kits = useKitsStore(); const orderFetch = useOrderFetchStore(); const autoFetch = useAutoFetchStore(); const router = useRouter();
 const actionBusy = ref(false); const toast = ref("");
 // Итог «В печать» с проблемой (не все отправленные PDF в Print, часть не отправлена):
 // не исчезает сам, пока оператор его не закроет.
@@ -77,6 +78,28 @@ watch([fetchJobToCheck, () => orderFetch.snapshot, () => checks.loading], async 
     orderFetch.notice = `Не удалось автоматически запустить проверку: ${error.message}`;
   }
 });
+// Таймер «Получить заказ»: серверный, параметры проверки берутся из панели «Новая проверка».
+const clockTick = ref(Date.now());
+let clockTimer = null;
+const autoLabel = computed(() => {
+  const snapshot = autoFetch.snapshot;
+  const elapsed = (clockTick.value - autoFetch.receivedAt) / 1000;
+  const left = snapshot?.next_due_in == null ? null : Math.max(0, snapshot.next_due_in - elapsed);
+  return autoFetch.error || autoFetchLabel(snapshot, left);
+});
+async function toggleAutoFetch() {
+  if (autoFetch.enabled) { await autoFetch.toggle(); return; }
+  const inputPath = checks.config?.default_input_path;
+  if (!inputPath) { orderFetch.notice = "Не удалось определить рабочую папку. Таймер не включён."; orderFetch.visible = true; return; }
+  await autoFetch.toggle(checkPanel.value.checkOptions(inputPath));
+  if (autoFetch.error) { orderFetch.error = autoFetch.error; orderFetch.visible = true; }
+}
+// Проверку запустил таймер на сервере: показываем её, как после ручного «Получить заказ».
+watch(() => autoFetch.newRunId, async (runId) => {
+  if (!runId) return;
+  autoFetch.newRunId = null;
+  try { await checks.selectRun(runId); await checks.refreshRuns(); } catch (error) { flash(error.message); }
+});
 async function logout() { await auth.logout(); router.replace("/login"); }
 async function act(action, comment, confirmFailed = false, options = {}) {
   actionBusy.value = true;
@@ -125,17 +148,21 @@ onMounted(() => {
   updateBackToTop();
   checks.initialize();
   orderFetch.initialize();
+  autoFetch.initialize();
+  clockTimer = window.setInterval(() => { clockTick.value = Date.now(); }, 1000);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("auth:expired", expired);
   window.removeEventListener("scroll", updateBackToTop);
   checks.stopListening();
   orderFetch.stop();
+  autoFetch.stop();
+  window.clearInterval(clockTimer);
 });
 </script>
 
 <template>
-  <AppHeader :path="checks.activeRun?.input_path || checks.config?.default_input_path" :status="checks.activeRun?.status" :connection="checks.connection" show-fetch :fetch-busy="orderFetch.busy || !!fetchJobToCheck || checks.loading" @new-check="checks.drawerOpen = true" @fetch-orders="fetchOrders" @logout="logout" />
+  <AppHeader :path="checks.activeRun?.input_path || checks.config?.default_input_path" :status="checks.activeRun?.status" :connection="checks.connection" show-fetch :fetch-busy="orderFetch.busy || !!fetchJobToCheck || checks.loading" :show-auto-fetch="autoFetch.available" :auto-fetch-on="autoFetch.enabled" :auto-fetch-busy="autoFetch.switching" :auto-fetch-label="autoLabel" @new-check="checks.drawerOpen = true" @fetch-orders="fetchOrders" @toggle-auto-fetch="toggleAutoFetch" @logout="logout" />
   <main class="dashboard">
     <div v-if="checks.error" class="page-error" role="alert">{{ checks.error }} <button @click="checks.initialize()">Повторить</button></div>
     <OrderFetch />

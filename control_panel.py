@@ -57,6 +57,8 @@ from services import (
     RunNotFoundError,
     BatchProcessorAdapter,
 )
+from services.auto_fetch import AutoFetchService
+from services.input_folder_state import count_source_files
 from services.order_fetch import OrderFetchService, fetch_config_from_settings
 from services.pitstop.baseline import FixBaselinePolicy
 from services.pitstop import (
@@ -153,6 +155,42 @@ def resolve_input_path(
     if not candidate.is_dir():
         raise APIError(404, "folder_not_found", "Папка с заказами не найдена.")
     return candidate
+
+
+def _prepare_check_options(app: FastAPI, options: CheckOptions) -> tuple[Path, ProcessingOptions]:
+    """Проверяет параметры запуска и возвращает входную папку и ``ProcessingOptions``."""
+    if options.direction not in PROFILES:
+        raise APIError(422, "unknown_profile", "Неизвестный профиль проверки.")
+    input_dir = resolve_input_path(
+        options.input_path,
+        allowed_roots=app.state.allowed_roots,
+        default_input_dir=app.state.default_input_dir,
+    )
+    return input_dir, ProcessingOptions(
+        input_path=str(input_dir),
+        direction=options.direction,
+        approve_corrections=options.approve_corrections,
+        correction_policy=(
+            "auto" if options.approve_corrections else options.correction_policy
+        ),
+        create_pdfs=options.create_pdfs,
+        generate_previews=options.generate_previews,
+        copy_failures=options.copy_failures,
+        check_policy=options.check_policy,
+    )
+
+
+def _prepare_auto_fetch_options(request: Request, options: CheckOptions) -> dict[str, Any]:
+    """Параметры проверки для таймера: те же правила, что у ручного запуска."""
+    _prepare_check_options(request.app, options)
+    return options.model_dump()
+
+
+def _submit_check(app: FastAPI, options: CheckOptions) -> dict[str, Any]:
+    """Ставит проверку в очередь: общий путь ручки ``POST /api/checks`` и таймера."""
+    input_dir, processing = _prepare_check_options(app, options)
+    FileLifecycle(input_dir).initialize()
+    return _public_run(app.state.coordinator.submit(processing))
 
 
 def _json_error(status: int, code: str, message: str) -> JSONResponse:
@@ -1152,6 +1190,7 @@ def create_app(
     callas_fix_service=None,
     lowres_preview_service=None,
     order_fetch_service=None,
+    auto_fetch_service=None,
     initialize_schema: bool = False,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
@@ -1224,6 +1263,9 @@ def create_app(
     async def lifespan(_app: FastAPI):
         logger.info("application.starting")
         coordinator.start_worker()
+        auto_fetch = application.state.auto_fetch_service
+        if auto_fetch is not None:
+            auto_fetch.start()
         heartbeat_task = asyncio.create_task(
             heartbeat(), name="image-magic-heartbeat"
         )
@@ -1245,6 +1287,9 @@ def create_app(
             with suppress(asyncio.CancelledError):
                 await heartbeat_task
             application.state.order_workflow.shutdown()
+            # Таймер получения заказов — раньше самого получения: новый цикл не стартует.
+            if application.state.auto_fetch_service is not None:
+                application.state.auto_fetch_service.shutdown()
             # Получение заказов: отменить между блоками (временный файл удаляется,
             # исходник не тронут), чтобы рестарт не обрывал копирование на полуслове.
             fetch_service = application.state.order_fetch_service
@@ -1341,6 +1386,34 @@ def create_app(
         if order_fetch_service is not None
         else OrderFetchService(lambda: fetch_config_from_settings(settings))
     )
+
+    def _auto_fetch_check_options(options: dict[str, Any]) -> CheckOptions:
+        return CheckOptions(**options)
+
+    def _auto_fetch_count_files(options: dict[str, Any]) -> int:
+        input_dir, _processing = _prepare_check_options(
+            application, _auto_fetch_check_options(options)
+        )
+        return count_source_files(input_dir, settings.strict_source_dirs)
+
+    # Таймер «Получить заказ»: выключен после каждого старта, включает оператор кнопкой.
+    application.state.auto_fetch_service = (
+        auto_fetch_service
+        if auto_fetch_service is not None
+        else (
+            AutoFetchService(
+                fetch_service=application.state.order_fetch_service,
+                submit_check=lambda options: _submit_check(
+                    application, _auto_fetch_check_options(options)
+                ),
+                count_files=_auto_fetch_count_files,
+                run_unsettled=coordinator.has_unsettled_run,
+                interval_seconds=settings.auto_fetch_interval_seconds,
+            )
+            if settings.auto_fetch_enabled
+            else None
+        )
+    )
     install_error_handlers(application)
 
     @application.middleware("http")
@@ -1407,7 +1480,12 @@ def create_app(
     application.include_router(
         create_kit_router(protected=protected, decorate_orders=_orders_from_run)
     )
-    application.include_router(create_order_fetch_router(protected=protected))
+    application.include_router(
+        create_order_fetch_router(
+            protected=protected,
+            prepare_auto_options=_prepare_auto_fetch_options,
+        )
+    )
 
     @application.get("/api/config", dependencies=[Depends(protected)])
     def get_config(request: Request) -> dict[str, Any]:
@@ -1453,29 +1531,7 @@ def create_app(
     def start_check(
         request: Request, options: CheckOptions
     ) -> dict[str, Any]:
-        if options.direction not in PROFILES:
-            raise APIError(422, "unknown_profile", "Неизвестный профиль проверки.")
-        input_dir = resolve_input_path(
-            options.input_path,
-            allowed_roots=_get_roots(request),
-            default_input_dir=_get_default_input(request),
-        )
-        FileLifecycle(input_dir).initialize()
-        result = _get_coordinator(request).submit(
-            ProcessingOptions(
-                input_path=str(input_dir),
-                direction=options.direction,
-                approve_corrections=options.approve_corrections,
-                correction_policy=(
-                    "auto" if options.approve_corrections else options.correction_policy
-                ),
-                create_pdfs=options.create_pdfs,
-                generate_previews=options.generate_previews,
-                copy_failures=options.copy_failures,
-                check_policy=options.check_policy,
-            )
-        )
-        return _public_run(result)
+        return _submit_check(request.app, options)
 
     @application.get("/api/checks", dependencies=[Depends(protected)])
     def list_checks(
