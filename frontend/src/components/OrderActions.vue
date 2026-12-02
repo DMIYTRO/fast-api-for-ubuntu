@@ -6,6 +6,13 @@ const items = ref([]);
 const error = ref("");
 const loading = ref(false);
 const statusLabel = (status) => ({ passed: "Готов", warning: "Требует доработки", error: "Ошибка", processing: "Выполняется", ready: "Готов к просмотру", failed: "Ошибка", accepted: "Принято", rejected: "Отклонено", accepted_for_print: "Передан в печать", returned_for_rework: "Возвращён на доработку" })[status] || status;
+const OPERATION_LABELS = {
+  size_correction: "Размер скорректирован",
+  dpi_downsample: "Разрешение уменьшено",
+  strip_icc: "ICC-профиль растра CMYK удалён",
+  side_rotation: "Сторона повёрнута",
+};
+const operationLabel = (kind) => OPERATION_LABELS[kind] || `Операция: ${kind || "—"}`;
 async function load(event) {
   if (!event.target.open || loading.value) return;
   loading.value = true;
@@ -28,7 +35,7 @@ async function load(event) {
         <span v-if="item.pdf_revision"> · PDF r{{ item.pdf_revision }}</span>
         <span v-if="item.details?.plan"> · {{ item.details.plan }}</span>
         <span v-if="item.details?.file"> · {{ item.details.file }}</span>
-        <span v-for="(operation, index) in item.details?.operations || []" :key="index"> · {{ operation.kind === 'size_correction' ? 'Размер скорректирован' : operation.kind === 'dpi_downsample' ? 'Разрешение уменьшено' : 'ICC-профиль удалён' }}: {{ operation.file }}</span>
+        <span v-for="(operation, index) in item.details?.operations || []" :key="index"> · {{ operationLabel(operation.kind) }}: {{ operation.file }}</span>
         <span v-for="file in item.details?.tiff_flattened || []" :key="file.file"> · Сведены слои TIFF: {{ file.file }}</span>
       </li>
     </ol>

@@ -128,11 +128,19 @@ export function dpiDownsampleBadge(order) {
   return { label, title: `Высокое разрешение уменьшено автоматически при сборке PDF — ${parts.join("; ")}` };
 }
 
+// CMYK-растр: ICC-тег снимается при сборке PDF (IMAGE_MAGIC_STRIP_ICC_CMYK), это пишется в
+// processing_actions файла (kind "strip_icc") и в журнал (auto:strip_icc), а не в color_conversion.
+function rasterIccOff(order) {
+  const files = (order?.files || order?.file_results || []).filter((file) => (file?.processing_actions || []).some((item) => item?.kind === "strip_icc"));
+  if (!files.length) return null;
+  return `ICC-профиль растра CMYK снят при сборке PDF без пересчёта значений: ${files.map(fileName).join("; ")}. Проверьте цвета по превью.`;
+}
+
 // Значок «ICC off»: бэкенд ставит icc_removed только если ICC/выходной профиль был и из результата
 // исчез. Неудавшаяся конвертация оставляет PDF как был, поэтому для неё значка нет.
 export function iccOff(order) {
   const info = order?.color_conversion;
-  if (!info || info.status === "failed" || info.icc_removed !== true) return null;
+  if (!info || info.status === "failed" || info.icc_removed !== true) return rasterIccOff(order);
   const iccPages = info.icc_pages || [];
   const remaining = new Set(info.icc_remaining_pages || []);
   const removedPages = iccPages.filter((page) => !remaining.has(page)).join(", ");
