@@ -14,6 +14,7 @@ from processing.pdf_resize_policy import (
     METHOD_CANVAS,
     METHOD_REVEAL,
     METHOD_SHRINK,
+    PdfPagePlan,
     PdfResizeLimits,
     build_resize_quickfix,
     page_min_dpi,
@@ -21,7 +22,7 @@ from processing.pdf_resize_policy import (
     quickfix_variable,
 )
 from processing.resample_policy import ResampleDecision
-from services.callas.page_resize import CallasPdfResizer, PdfResizeError, verify_resized_pdf
+from services.callas.page_resize import CallasPdfResizer, PdfResizeError, axis_tolerances, verify_resized_pdf
 
 PT = 72 / 25.4
 
@@ -298,6 +299,46 @@ def test_verify_checks_trimbox_and_page_count(tmp_path: Path) -> None:
         verify_resized_pdf(pdf, {1: (94.0, 54.0)}, 2.0)
     with pytest.raises(PdfResizeError, match="страниц"):
         verify_resized_pdf(pdf, {1: (94.0, 54.0), 2: (94.0, 54.0)}, 2.0)
+
+
+def _reveal_plan(enlarge=(0.6, 0.0), target=(52.0, 152.0)):
+    return PdfPagePlan(
+        ResampleDecision.AUTO_CORRECT, "reveal", target, (1.0, 1.0), (0.0, 0.0), enlarge,
+        (math.inf, math.inf), "reveal",
+    )
+
+
+def test_reveal_leaves_noise_axis_untouched_and_passes_verification(tmp_path: Path) -> None:
+    # Заказ 26170765: страница 50.8×152.4 для формата 52×152 раздвигается по ширине,
+    # а 0.4 мм лишней высоты — шум (≤ 0.9 мм), reveal её не трогает.
+    source = tmp_path / "in.pdf"
+    _make_pdf(source, [(50.8, 152.4)])
+    callas_out = tmp_path / "callas.pdf"
+    _make_pdf(callas_out, [(52.0, 152.4)], bleed_mm=2.0)
+    plan = _reveal_plan()
+
+    with pytest.raises(PdfResizeError, match="152.40"):
+        verify_resized_pdf(callas_out, {1: plan.target_mm}, 2.0)  # строгая проверка
+
+    target = tmp_path / "out.pdf"
+    CallasPdfResizer(_FakeClient(callas_out))(source, target, {1: plan}, 2.0, "order")
+    assert target.is_file()
+
+
+def test_reveal_still_fails_when_the_growing_axis_is_not_reached(tmp_path: Path) -> None:
+    callas_out = tmp_path / "callas.pdf"
+    _make_pdf(callas_out, [(50.8, 152.4)], bleed_mm=2.0)  # callas ничего не раздвинул
+    plan = _reveal_plan()
+    with pytest.raises(PdfResizeError, match="52.00"):
+        verify_resized_pdf(callas_out, {1: plan.target_mm}, 2.0, axis_tolerances({1: plan}))
+
+
+def test_noise_tolerance_is_only_for_reveal_axes_without_growth() -> None:
+    reveal = _reveal_plan()
+    canvas = _fill()
+    tolerances = axis_tolerances({1: reveal, 2: canvas})
+    assert tolerances[1][0] < 0.2 < tolerances[1][1]
+    assert tolerances[2] == (0.1, 0.1)
 
 
 # --- BatchProcessor ---------------------------------------------------------

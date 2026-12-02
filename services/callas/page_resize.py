@@ -19,7 +19,9 @@ from pathlib import Path
 from typing import Any
 
 from core.pdf_inspector import inspect_pdf
+from config.profiles import SIZE_NOISE_MM
 from processing.pdf_resize_policy import (
+    METHOD_REVEAL,
     QUICKFIX_VARIABLE,
     PdfPagePlan,
     build_resize_quickfix,
@@ -43,12 +45,40 @@ def _box_mm(box: tuple[float, float, float, float]) -> tuple[float, float]:
     return ((box[2] - box[0]) * 25.4 / 72.0, (box[3] - box[1]) * 25.4 / 72.0)
 
 
-def _close(actual: tuple[float, float], expected: tuple[float, float]) -> bool:
-    return all(abs(a - e) <= RESULT_TOLERANCE_MM for a, e in zip(actual, expected))
+def _close(
+    actual: tuple[float, float],
+    expected: tuple[float, float],
+    tolerance: tuple[float, float] = (RESULT_TOLERANCE_MM, RESULT_TOLERANCE_MM),
+) -> bool:
+    return all(abs(a - e) <= t for a, e, t in zip(actual, expected, tolerance))
+
+
+def axis_tolerances(plans: dict[int, PdfPagePlan]) -> dict[int, tuple[float, float]]:
+    """Допуск проверки по осям каждой страницы.
+
+    ``reveal`` только раздвигает страницу: ось, по которой раздвигать не нужно, остаётся как
+    есть, а её отклонение до ``SIZE_NOISE_MM`` — шум, принятый без коррекции (страница
+    50.8×152.4 для формата 52×152 раздвигается по ширине, высота 152.4 остаётся). Остальные
+    оси и способы проверяются строго.
+    """
+    strict = (RESULT_TOLERANCE_MM, RESULT_TOLERANCE_MM)
+    noisy = SIZE_NOISE_MM + RESULT_TOLERANCE_MM
+    result: dict[int, tuple[float, float]] = {}
+    for number, plan in plans.items():
+        if plan.method == METHOD_REVEAL:
+            result[number] = tuple(
+                noisy if grow <= 0 else RESULT_TOLERANCE_MM for grow in plan.enlarge_mm
+            )
+        else:
+            result[number] = strict
+    return result
 
 
 def verify_resized_pdf(
-    path: Path, page_targets: dict[int, tuple[float, float]], bleed_mm: float
+    path: Path,
+    page_targets: dict[int, tuple[float, float]],
+    bleed_mm: float,
+    page_tolerances: dict[int, tuple[float, float]] | None = None,
 ) -> None:
     """Проверить, что каждая страница результата имеет целевой формат и боксы."""
     inspection = inspect_pdf(path)
@@ -59,6 +89,9 @@ def verify_resized_pdf(
         )
     for page in inspection.pages:
         target = page_targets[page.page_number]
+        tolerance = (page_tolerances or {}).get(
+            page.page_number, (RESULT_TOLERANCE_MM, RESULT_TOLERANCE_MM)
+        )
         trim = (target[0] - 2 * bleed_mm, target[1] - 2 * bleed_mm)
         checks = (
             ("размер страницы", (page.width_mm, page.height_mm), target),
@@ -66,7 +99,7 @@ def verify_resized_pdf(
             ("BleedBox", _box_mm(page.bleedbox), target),
         )
         for name, actual, expected in checks:
-            if not _close(actual, expected):
+            if not _close(actual, expected, tolerance):
                 raise PdfResizeError(
                     f"callas не привёл страницу {page.page_number} к формату: {name} "
                     f"{actual[0]:.2f}x{actual[1]:.2f} мм, ожидалось "
@@ -109,7 +142,9 @@ class CallasPdfResizer:
             )
             if result.output_pdf is None:
                 raise PdfResizeError("callas не вернул PDF после коррекции размера")
-            verify_resized_pdf(Path(result.output_pdf), page_targets, bleed_mm)
+            verify_resized_pdf(
+                Path(result.output_pdf), page_targets, bleed_mm, axis_tolerances(page_plans)
+            )
             shutil.copyfile(result.output_pdf, target)
             logger.info("callas.pdf_resize.done label=%s job_id=%s", label, job_id)
             return {"job_id": job_id, "quickfix": config}
