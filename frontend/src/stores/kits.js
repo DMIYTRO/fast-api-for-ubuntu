@@ -156,8 +156,9 @@ export const useKitsStore = defineStore("kits", {
       });
     },
     async _fetchPage(mainId, filter, page, pageSize = KIT_PAGE_SIZE) {
-      const result = await api.kitOrders(this.runId, mainId, { page, page_size: pageSize, filter });
-      if (Array.isArray(result?.members)) this.members[mainId] = result.members;
+      const runId = this.runId;
+      const result = await api.kitOrders(runId, mainId, { page, page_size: pageSize, filter });
+      if (runId === this.runId && Array.isArray(result?.members)) this.members[mainId] = result.members;
       return {
         items: this._decorate(result?.items, mainId),
         page: result?.page || page,
@@ -254,10 +255,13 @@ export const useKitsStore = defineStore("kits", {
     /** Полные DTO всех активных заказов комплекта: page_size 100, по страницам. */
     async loadAllMembers(mainId) {
       const main = String(mainId);
+      const runId = this.runId;
       const first = await this._fetchPage(main, "all", 1, MEMBER_PAGE_SIZE);
+      if (runId !== this.runId) return [];
       const orders = [...first.items];
       for (let page = 2; page <= first.total_pages; page += 1) {
         const next = await this._fetchPage(main, "all", page, MEMBER_PAGE_SIZE);
+        if (runId !== this.runId) return [];
         orders.push(...next.items);
       }
       const seen = new Set();

@@ -2,9 +2,10 @@
 import { computed, ref } from "vue";
 import PreviewImage from "./PreviewImage.vue";
 import FoldEditor from "./FoldEditor.vue";
+import { fullPreviewUrl, previewSides, thumbnailUrl } from "./previewSides.js";
 
 // order/runId нужны кнопке «Сгиб…» (fold_layout заказа) и перезагрузке превью после правки сгиба.
-const props = defineProps({ files: Array, hasProductionPdf: { type: Boolean, default: false }, order: { type: Object, default: null }, runId: { type: String, default: "" } });
+const props = defineProps({ files: Array, openKitPreview: Function, hasProductionPdf: { type: Boolean, default: false }, order: { type: Object, default: null }, runId: { type: String, default: "" } });
 // fold-saved(order) — сервер сохранил раскладку сгиба и вернул обновлённый заказ.
 const emit = defineEmits(["retry-layered-tiff", "fold-saved"]);
 const zoomed = ref(null);
@@ -31,65 +32,17 @@ const foldVersion = computed(() => {
 function openFoldEditor() { if (foldEditable.value) foldEditorOpen.value = true; }
 function onFoldSaved(order) { if (order) emit("fold-saved", order); }
 
-const bySide = computed(() => {
-  const files = props.files || [];
-  const sideOf = (file) => String(file.side || file.parsed?.side || "").toLowerCase();
-  const duplexPdf = files.find((file) =>
-    Number(file.page_count) === 2 && Array.isArray(file.preview_paths) && file.preview_paths.length >= 2
-  );
-  if (duplexPdf) {
-    const page = (number, side) => {
-      const thumbnail = withQuery(previewUrl(duplexPdf), "page", number);
-      return {
-        ...duplexPdf,
-        id: `${duplexPdf.id}:${side}`,
-        side,
-        filename: `${duplexPdf.filename || duplexPdf.name} - ${side}`,
-        thumbnail_url: thumbnail,
-        full_preview_url: withQuery(withQuery(duplexPdf.full_preview_url || previewUrl(duplexPdf), "size", "full"), "page", number),
-      };
-    };
-    return [
-      { side: "face", file: page(1, "face") },
-      { side: "back", file: page(2, "back") },
-    ];
-  }
-  const face = files.find((file) => sideOf(file) === "face") || null;
-  const back = files.find((file) => sideOf(file) === "back") || null;
-  const duplex = files.some((file) => Number(file.parsed?.back_colors) > 0);
-  if (!face && !back) {
-    // Файл без стороны в имени (одностраничный PDF односторонней печати).
-    return [{ side: "face", file: files[0] || null }];
-  }
-  // Двусторонний заказ без одной из сторон: на её месте пустой лист, а не другая сторона
-  // (заказ 26262655 — один back, он показывался как Face).
-  const present = face || back;
-  const missing = (side) => ({ side, file: null, missing: true, aspect: sheetAspect(present) });
-  return [
-    face ? { side: "face", file: face } : missing("face"),
-    ...(back ? [{ side: "back", file: back }] : duplex ? [missing("back")] : []),
-  ];
-});
+const bySide = computed(() => previewSides(props.files || [], foldVersion.value));
+const previewUrl = (file) => thumbnailUrl(file, foldVersion.value);
+const zoomUrl = (file) => fullPreviewUrl(file, foldVersion.value);
 
-const sheetAspect = (file) => {
-  const width = Number(file?.width_mm ?? file?.actual_width_mm);
-  const height = Number(file?.height_mm ?? file?.actual_height_mm);
-  const [w, h] = width > 0 && height > 0 ? [width, height] : [210, 297];
-  // Альбомный лист ограничен шириной ячейки, книжный — высотой.
-  return w > h
-    ? { aspectRatio: `${w} / ${h}`, width: "100%", height: "auto" }
-    : { aspectRatio: `${w} / ${h}`, height: "100%", width: "auto" };
-};
-
-const withQuery = (url, key, value) => {
-  const [path, query = ""] = url.split("?");
-  const params = new URLSearchParams(query);
-  params.set(key, value);
-  return `${path}?${params.toString()}`;
-};
-const versioned = (url) => (url && foldVersion.value ? withQuery(url, "v", foldVersion.value) : url);
-const previewUrl = (file) => versioned(file?.thumbnail_url || file?.preview_url || (file?.id ? `/api/files/${encodeURIComponent(file.id)}/preview?size=thumbnail` : ""));
-const fullPreviewUrl = (file) => versioned(file?.full_preview_url || withQuery(previewUrl(file), "size", "full"));
+function openPreview(event, side, file) {
+  if (props.openKitPreview) {
+    props.openKitPreview(props.order, { side, filename: file.filename, src: zoomUrl(file) }, event.currentTarget);
+    return;
+  }
+  zoomed.value = file;
+}
 
 function rotate(file) { rotation.value[file.id] = ((rotation.value[file.id] || 0) + 90) % 360; }
 function imageTransform(file) {
@@ -119,7 +72,7 @@ function imageTransform(file) {
           <button v-if="file" title="Повернуть" @click="rotate(file)">↻</button>
         </span>
       </div>
-      <div v-if="file && previewUrl(file)" class="preview-image" role="button" tabindex="0" :aria-label="`Открыть подробное превью: ${file.filename}`" @click="zoomed = file" @keydown.enter="zoomed = file">
+      <div v-if="file && previewUrl(file)" class="preview-image" role="button" tabindex="0" :aria-label="`Открыть подробное превью: ${file.filename}`" @click="openPreview($event, side, file)" @keydown.enter.self.prevent="openPreview($event, side, file)" @keydown.space.self.prevent="openPreview($event, side, file)">
         <PreviewImage
           :key="`${file.id}:${previewUrl(file)}:${file.preview_paths?.join(',') || ''}`"
           :src="previewUrl(file)"
@@ -144,7 +97,7 @@ function imageTransform(file) {
   <Teleport to="body">
     <div v-if="zoomed" class="lightbox" @click.self="zoomed = null">
       <button class="icon-button" @click="zoomed = null">✕</button>
-      <PreviewImage :src="fullPreviewUrl(zoomed)" :alt="zoomed.filename" :eager="true" />
+      <PreviewImage :src="zoomUrl(zoomed)" :alt="zoomed.filename" :eager="true" />
     </div>
   </Teleport>
   <FoldEditor

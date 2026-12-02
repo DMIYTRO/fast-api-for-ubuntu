@@ -128,6 +128,83 @@ describe("KitCard", () => {
     expect(host.querySelector(".kit-full")).toBeNull();
   });
 
+  it("opens the selected PDF page and browses the entire kit across pages and filters", async () => {
+    await mount();
+    const orders = Array.from({ length: 101 }, (_, index) => dto(26234881 + index));
+    orders[19].files[0] = {
+      ...orders[19].files[0],
+      page_count: 2,
+      preview_paths: ["face.png", "back.png"],
+    };
+    orders[19].fold_layout = { version: 7 };
+    orders[20].files[0].parsed = { back_colors: 4 };
+    orders[21].files = [];
+    const members = orders.map((order, index) => member(order.order_id, index + 1));
+    api.kitOrders.mockImplementation(async (_run, _main, { filter, page, page_size }) => {
+      const matches = filter === "error" ? orders.slice(0, 20) : orders;
+      return {
+        items: matches.slice((page - 1) * page_size, page * page_size),
+        members, page, total: matches.length, total_pages: Math.ceil(matches.length / page_size),
+      };
+    });
+    let blobId = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, blob: async () => new Blob() })));
+    vi.stubGlobal("URL", { ...URL, createObjectURL: () => `blob:kit-${++blobId}`, revokeObjectURL: vi.fn() });
+    button("Ошибки").click();
+    await settle();
+    host.querySelector(".kit-row[data-order='36056:26234900']").click();
+    await nextTick();
+
+    const trigger = host.querySelectorAll(".kit-full .preview-image")[1];
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await settle();
+    const gallery = document.body.querySelector(".kit-preview-lightbox");
+    const go = (key) => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    expect(gallery.textContent).toContain("26234900 · Оборот");
+    expect(gallery.textContent).toContain("Макет 21 из 101");
+    expect(api.kitOrders).toHaveBeenCalledWith("run-1", MAIN, { page: 2, page_size: 100, filter: "all" });
+    const fullUrls = () => fetch.mock.calls.map(([src]) => src).filter((src) => src.includes("size=full"));
+    expect(fullUrls()).toContain("/api/files/f26234900/preview?size=full&v=7&page=2");
+    const nextFull = "/api/files/f26234901/preview?size=full";
+    expect(fullUrls()).toContain(nextFull);
+
+    go("ArrowRight");
+    await settle();
+    expect(gallery.textContent).toContain("26234901 · Лицо");
+    expect(fullUrls().filter((src) => src === nextFull)).toHaveLength(1);
+    gallery.querySelector('[aria-label="Следующий макет"]').click();
+    await settle();
+    expect(gallery.textContent).toContain("26234903 · Лицо");
+    go("ArrowLeft");
+    await nextTick();
+    expect(gallery.textContent).toContain("26234901 · Лицо");
+    go("Escape");
+    await settle();
+    expect(document.body.querySelector(".kit-preview-lightbox")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    expect(host.querySelectorAll(".kit-row[data-order]")).toHaveLength(20);
+  });
+
+  it("keeps the selected thumbnail available when the kit fails to load and allows retry", async () => {
+    await mount();
+    button("Показать заказы").click();
+    await settle();
+    const thumbnail = host.querySelector(".kit-thumb");
+    api.kitOrders.mockRejectedValueOnce(new Error("offline"));
+    thumbnail.click();
+    await settle();
+    const gallery = document.body.querySelector(".kit-preview-lightbox");
+    expect(host.querySelector(".kit-full")).toBeNull();
+    expect(gallery.textContent).toContain("26234883 · Лицо");
+    expect(gallery.querySelector('[role="alert"]').textContent).toContain("Не удалось загрузить комплект");
+    gallery.querySelector('[role="alert"] button').click();
+    await settle();
+    expect(gallery.textContent).toContain("Макет 1 из 3");
+    gallery.querySelector('[aria-label="Закрыть просмотр"]').click();
+    await settle();
+    expect(document.activeElement).toBe(thumbnail);
+  });
+
   it("scrolls the opened order into view and moves focus to its card", async () => {
     const scroll = vi.fn();
     Element.prototype.scrollIntoView = scroll;

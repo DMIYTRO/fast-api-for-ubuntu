@@ -20,7 +20,7 @@ import { availableFixes, checkPolicyBadge, disabledFixes, dpiDownsampleBadge, fo
 import { inkCoverageFlagLabel, inkCoverageMainFlag, inkCoverageTitle } from "./inkCoverage.js";
 import { AXIS_LABELS, FOLD_TYPE_LABELS, FOLD_TYPE_VALUES, SOURCE_LABELS } from "./foldLayout.js";
 
-const props = defineProps({ order: Object, runId: String, selected: Boolean, reasons: Array, paidDesign: { type: Boolean, default: true }, designCost: { type: String, default: "0" } });
+const props = defineProps({ openKitPreview: Function, order: Object, runId: String, selected: Boolean, reasons: Array, paidDesign: { type: Boolean, default: true }, designCost: { type: String, default: "0" } });
 // order-updated(order) — сервер вернул обновлённый заказ (правка сгиба): стор заменяет карточку.
 const emit = defineEmits(["toggle", "decide", "return-comment", "return-design", "return-cost", "fix-applied", "order-updated"]);
 const expanded = ref(false);
@@ -458,7 +458,7 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
             <PreviewImage :src="customerPreview.url" alt="Схема заказчика" :eager="true" />
           </div>
         </Teleport>
-        <PreviewViewer :files="files" :has-production-pdf="Boolean(order.pdf_path || order.pdf_url)" :order="order" :run-id="runId || ''" @retry-layered-tiff="retryLayeredTiffPreview" @fold-saved="emit('order-updated', $event)" />
+        <PreviewViewer :files="files" :open-kit-preview="openKitPreview" :has-production-pdf="Boolean(order.pdf_path || order.pdf_url)" :order="order" :run-id="runId || ''" @retry-layered-tiff="retryLayeredTiffPreview" @fold-saved="emit('order-updated', $event)" />
         <div class="custom-preview" @dragover.prevent @drop.prevent="onDrop">
           <input ref="uploadInput" type="file" accept="image/jpeg,image/png" hidden @change="uploadPreview($event.target.files?.[0])">
           <button type="button" class="button secondary small" :disabled="uploadingPreview" @click="choosePreview">{{ uploadingPreview ? "Загрузка…" : "Загрузить превью для возврата" }}</button>

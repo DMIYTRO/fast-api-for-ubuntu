@@ -5,6 +5,8 @@ import { useChecksStore } from "../stores/checks.js";
 import { orderIdentity } from "../stores/orderIdentity.js";
 import RunOrderCard from "./RunOrderCard.vue";
 import KitComment from "./KitComment.vue";
+import KitPreviewGallery from "./KitPreviewGallery.vue";
+import { fullPreviewUrl, previewSides } from "./previewSides.js";
 import { actionResultView } from "./actionResult.js";
 import {
   KIT_FILTERS, KIT_PAGE_SIZE, kitFilterCount, kitStatusLabel, mainIssue, orderLabel, orderThumbnails, plural,
@@ -20,6 +22,8 @@ const checks = useChecksStore();
 const showMissing = ref(false);
 const commentOpen = ref(false);
 const root = ref(null);
+const gallery = ref(null);
+let galleryTrigger;
 
 const main = computed(() => String(props.summary.main_id));
 // Живая сводка из стора (перечитывается по событиям запуска).
@@ -89,6 +93,29 @@ watch(() => view.value.expandedId, async (id) => {
   card.focus({ preventScroll: true });
 });
 
+function openKitPreview(order, preview, trigger) {
+  galleryTrigger = trigger;
+  gallery.value = { initial: order ? { order, preview } : null };
+}
+
+function openThumbnail(order, side, trigger) {
+  const version = order.fold_layout?.version;
+  const file = previewSides(order.files || order.file_results || [], version).find((entry) => entry.side === side)?.file;
+  if (file) openKitPreview(order, { side, filename: file.filename, src: fullPreviewUrl(file, version) }, trigger);
+}
+
+async function closeGallery() {
+  gallery.value = null;
+  const trigger = galleryTrigger;
+  galleryTrigger = null;
+  await nextTick();
+  (trigger?.isConnected ? trigger : root.value?.querySelector(".kit-preview-open"))?.focus({ preventScroll: true });
+}
+
+watch(() => [props.runId, main.value], () => {
+  if (gallery.value) closeGallery();
+});
+
 function onRowClick(event, item) {
   if (event.target.closest("button, input, a, label")) return;
   kits.expand(main.value, idOf(item));
@@ -130,6 +157,7 @@ function togglePageSelection() {
       <div class="kit-chips" role="group" aria-label="Фильтр заказов комплекта">
         <button v-for="chip in filterChips" :key="chip.key" type="button" class="kit-chip" :class="`chip-${chip.key}`" :aria-pressed="view.open && view.filter === chip.key" @click="kits.setFilter(main, chip.key)">{{ chip.label }}<b>{{ chip.count }}</b></button>
       </div>
+      <button v-if="active" type="button" class="button secondary small kit-preview-open" @click="openKitPreview(null, null, $event.currentTarget)">Превью комплекта</button>
       <button type="button" class="kit-link kit-comment-toggle" :aria-expanded="commentOpen" @click="commentOpen = !commentOpen">Комментарий для комплекта</button>
       <button type="button" class="kit-toggle" :class="{ open: view.open }" :aria-expanded="view.open" @click="kits.toggleOpen(main)">
         <svg class="kit-toggle-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 8 10 12.5 14.5 8" /></svg>
@@ -156,17 +184,19 @@ function togglePageSelection() {
             <input type="checkbox" :checked="checks.selected.includes(orderIdentity(item))" :aria-label="`Выбрать заказ ${item.order_id}`" @change="checks.toggle(item)">
             <span class="kit-pos"><i class="kit-dot" aria-hidden="true"></i>{{ positionOf(item) ?? "—" }}/{{ size }}</span>
             <span class="kit-thumbs">
-              <span v-for="thumb in orderThumbnails(item)" :key="thumb.side" class="kit-thumb" :class="{ missing: thumb.missing }">
-                <img v-if="thumb.url" :src="thumb.url" :alt="`${thumb.side}: ${item.order_id}`" loading="lazy" decoding="async">
-                <span v-else-if="thumb.missing">нет {{ thumb.side }}</span>
-              </span>
+              <template v-for="thumb in orderThumbnails(item)" :key="thumb.side">
+                <button v-if="thumb.url" type="button" class="kit-thumb" :aria-label="`Открыть превью заказа № ${item.order_id} · ${thumb.side === 'face' ? 'Лицо' : 'Оборот'}`" @click.stop="openThumbnail(item, thumb.side, $event.currentTarget)">
+                  <img :src="thumb.url" :alt="`${thumb.side}: ${item.order_id}`" loading="lazy" decoding="async">
+                </button>
+                <span v-else class="kit-thumb" :class="{ missing: thumb.missing }"><span v-if="thumb.missing">нет {{ thumb.side }}</span></span>
+              </template>
             </span>
             <span class="kit-who"><b>№{{ item.order_id }}</b><em v-if="isMain(item)" class="kit-main-tag">главный</em><small>{{ orderLabel(item) }}</small></span>
             <span class="kit-issue" :class="`issue-${mainIssue(item).severity}`">{{ mainIssue(item).text }}<span v-if="mainIssue(item).more" class="kit-more">+{{ mainIssue(item).more }}</span><small v-if="failedResult(item)" class="kit-row-result" :title="failedResult(item).text">{{ failedResult(item).text }}</small></span>
           </div>
           <div v-if="openOrder && view.expandedId === idOf(item)" class="kit-full" tabindex="-1">
             <button type="button" class="kit-link kit-full-close" :aria-label="`Свернуть заказ ${item.order_id}`" @click="kits.expand(main, idOf(item))"><svg class="kit-toggle-icon flipped" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 8 10 12.5 14.5 8" /></svg>Свернуть заказ</button>
-            <RunOrderCard :order="openOrder" :run-id="runId" :reasons="reasons" />
+            <RunOrderCard :order="openOrder" :run-id="runId" :reasons="reasons" :open-kit-preview="openKitPreview" />
           </div>
         </template>
         <div v-if="!items.length && !view.loading" class="kit-empty">Под фильтр ничего не попадает.</div>
@@ -182,6 +212,13 @@ function togglePageSelection() {
         <span v-if="view.loading" class="kit-loading"><span class="spinner"></span> загрузка…</span>
       </footer>
     </template>
+    <KitPreviewGallery
+      v-if="gallery"
+      :initial="gallery.initial"
+      :load-orders="() => kits.loadAllMembers(main)"
+      :size="size"
+      @close="closeGallery"
+    />
   </article>
 </template>
 
@@ -227,6 +264,8 @@ function togglePageSelection() {
 .kit-pos{color:var(--muted);font:600 11px ui-monospace,monospace;white-space:nowrap}
 .kit-thumbs{display:flex;gap:4px}
 .kit-thumb{display:grid;place-items:center;flex:none;width:var(--kit-thumb);height:var(--kit-thumb);overflow:hidden;border-radius:5px;background:var(--surface-3)}
+button.kit-thumb{padding:0;border:0;cursor:zoom-in}
+button.kit-thumb:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .kit-thumb img{display:block;width:var(--kit-thumb);height:var(--kit-thumb);max-width:100%;max-height:100%;object-fit:contain}
 .kit-thumb.missing{border:1px dashed var(--red);background:var(--surface);color:var(--red-ink);font-size:9px;font-weight:700;text-align:center;line-height:1.05}
 .kit-who{min-width:0}.kit-who b{font-weight:750}
