@@ -122,7 +122,10 @@ CATEGORIES: tuple[CheckCategory, ...] = (
         (PitStopMatch("2078", r"^ICC based is used(?! for transparency)"),),
     ),
     CheckCategory("clipping", "Обтравка", _actions("2079")),
-    CheckCategory("page_size", "Размер и поворот страниц", _actions("1164", "4501")),
+    # «Не все страницы одного размера» (двусторонний PDF: лицо и оборот чуть разного размера):
+    # размеры сторон проверяет сама сборка (_validate_created_pdf), поэтому в статус не идёт.
+    CheckCategory("pages_same_size", "Разные размеры страниц", _actions("1164")),
+    CheckCategory("page_size", "Поворот страниц", _actions("4501")),
     CheckCategory("ink_coverage", "Суммарное покрытие краски", _actions("1153")),
     CheckCategory(
         "spot_colors",
@@ -169,7 +172,10 @@ class CheckPolicy:
 POLICIES: Mapping[str, CheckPolicy] = MappingProxyType(
     {
         # Как раньше: любая находка PitStop влияет на статус.
-        POLICY_FULL: CheckPolicy(POLICY_FULL, "Полная проверка", {}, STATUS),
+        # Исключение — разные размеры страниц (PitStop 1164): справочно и в полной проверке.
+        POLICY_FULL: CheckPolicy(
+            POLICY_FULL, "Полная проверка", {"pages_same_size": INFO}, STATUS
+        ),
         # Входная папка: статус задают только разрешение, цвет, ICC, размер, красочность,
         # шрифты, печатаемые аннотации и белый оверпринт; остальное — справочно.
         POLICY_BASIC: CheckPolicy(
@@ -180,6 +186,7 @@ POLICIES: Mapping[str, CheckPolicy] = MappingProxyType(
                 "color_model": STATUS,
                 "icc_profile": STATUS,
                 "page_size": STATUS,
+                "pages_same_size": INFO,
                 "ink_coverage": STATUS,
                 "spot_colors": STATUS,
                 "fonts_missing": STATUS,

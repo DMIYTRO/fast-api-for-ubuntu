@@ -87,7 +87,7 @@ def build(*checks, **kwargs):
         (ICC_TRANSPARENCY, "transparency"),
         (TRANSPARENCY, "transparency"),
         (CLIPPING, "clipping"),
-        ((1164, ERR, "Not all pages in the document have the same size"), "page_size"),
+        ((1164, ERR, "Not all pages in the document have the same size"), "pages_same_size"),
         ((4501, ERR, "Page rotation angle is not 0 degrees"), "page_size"),
         ((1153, WARN, "Total ink coverage of an object is more than 310%"), "ink_coverage"),
         ((3159, WARN, "Document uses 1 separations, should be equal to 0"), "spot_colors"),
@@ -177,7 +177,6 @@ def test_basic_demotes_informational_categories_and_order_can_be_green():
         ((1153, WARN, "Total ink coverage of an object is more than 310%"), "warning"),
         ((3180, ERR, "Annotation is set to print"), "error"),
         ((3136, ERR, "White line art does not knock out"), "error"),
-        ((1164, ERR, "Not all pages in the document have the same size"), "error"),
         ((3159, WARN, "Document uses 1 separations, should be equal to 0"), "warning"),
     ],
 )
@@ -219,6 +218,31 @@ def test_full_policy_changes_nothing_but_tags_categories():
     assert issue_of(result, 3004)["policy_category_label"] == "Прозрачность"
     assert not any(item.get("policy_demoted") or item.get("policy_unclassified") for item in result["issues"])
     assert "verdict_before_policy" not in result
+
+
+SAME_SIZE = (
+    1164, ERR, "Not all pages in the document have the same size (based on Media box) (1x on page 2)"
+)
+
+
+@pytest.mark.parametrize("policy", ["basic", "full"])
+def test_different_page_sizes_are_informational_in_every_policy(policy):
+    pitstop = build(SAME_SIZE)
+    assert pitstop["verdict"] == "error"
+    result = apply_check_policy(pitstop, policy)
+    assert result["verdict"] == "passed"
+    item = issue_of(result, 1164)
+    assert item["severity"] == "information" and item["policy_demoted"] is True
+    assert item["policy_category"] == "pages_same_size"
+    assert _status(result) == "passed"
+
+
+def test_page_rotation_still_counts_even_next_to_different_page_sizes():
+    rotation = (4501, ERR, "Page rotation angle is not 0 degrees")
+    for policy in ("basic", "full"):
+        result = apply_check_policy(build(SAME_SIZE, rotation), policy)
+        assert result["verdict"] == "error"
+        assert not issue_of(result, 4501).get("policy_demoted")
 
 
 def test_unknown_policy_key_falls_back_to_full():

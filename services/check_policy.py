@@ -164,7 +164,7 @@ def apply_check_policy(
             counts[source_key] = max(0, int(counts.get(source_key) or 0) - 1)
             counts[_INFO_COUNT_KEY] = int(counts.get(_INFO_COUNT_KEY) or 0) + 1
             demoted = True
-        elif category is None and resolved.rules:
+        elif category is None and resolved.key != POLICY_FULL:
             issue["policy_unclassified"] = True
     if demoted:
         result["counts_before_policy"] = raw_counts
