@@ -68,14 +68,14 @@ it("shows the timer button off by default and enables it with the check options"
   }));
   expect(button().textContent).toContain("Таймер: вкл");
   expect(button().getAttribute("aria-pressed")).toBe("true");
-  expect(status().textContent).toContain("получаем заказы");
+  expect(status().textContent).toBe("0:00");
 });
 
 it("turns the timer off without options", async () => {
   vi.spyOn(orderFetchApi, "autoStatus").mockResolvedValue({ ...off, enabled: true, state: "waiting_interval", next_due_in: 200 });
   const autoSwitch = vi.spyOn(orderFetchApi, "autoSwitch").mockResolvedValue(off);
   await mountDashboard();
-  expect(status().textContent).toContain("Следующее получение через 3:2");
+  expect(status().textContent).toMatch(/^3:2\d$/);
 
   button().click();
   await vi.advanceTimersByTimeAsync(0);
@@ -83,13 +83,12 @@ it("turns the timer off without options", async () => {
   expect(button().textContent).toContain("Таймер: выкл");
 });
 
-it("explains what the timer waits for", async () => {
+it("keeps the timer at zero while files wait for decisions", async () => {
   vi.spyOn(orderFetchApi, "autoStatus").mockResolvedValue({
     ...off, enabled: true, state: "blocked", blocker: "files", pending_files: 12,
   });
   await mountDashboard();
-  expect(status().textContent).toContain("Ждём решений");
-  expect(status().textContent).toContain("12");
+  expect(status().textContent).toBe("0:00");
 });
 
 it("hides the button when the server has no timer", async () => {

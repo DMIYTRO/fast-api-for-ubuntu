@@ -140,22 +140,9 @@ export function formatCountdown(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-// Подпись таймера: что он делает или чего ждёт. secondsLeft — оставшееся до срабатывания.
+// Подпись таймера — только отсчёт. Пока что-то идёт (получение, проверка, ожидание решений),
+// таймер стоит на нуле; отсчёт идёт лишь в паузе между пустыми попытками.
 export function autoFetchLabel(snapshot, secondsLeft = snapshot?.next_due_in) {
   if (!snapshot?.enabled && !["fetching", "starting_check"].includes(snapshot?.state)) return "";
-  switch (snapshot.state) {
-    case "fetching": return "Таймер: получаем заказы…";
-    case "starting_check": return "Таймер: запускаем проверку…";
-    case "waiting_interval": return `Следующее получение через ${formatCountdown(secondsLeft)}`;
-    case "blocked": {
-      if (snapshot.blocker === "run") return "Ждём: идёт проверка или нужны решения по заказам";
-      if (snapshot.blocker === "files") {
-        const count = Number(snapshot.pending_files) || 0;
-        return `Ждём решений: в рабочей папке остались файлы${count ? ` (${count})` : ""}`;
-      }
-      if (snapshot.blocker === "manual_fetch") return "Ждём: идёт ручное получение заказов";
-      return snapshot.error || "Ждём: рабочая папка недоступна";
-    }
-    default: return "";
-  }
+  return snapshot.state === "waiting_interval" ? formatCountdown(secondsLeft) : formatCountdown(0);
 }

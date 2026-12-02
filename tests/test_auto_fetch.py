@@ -193,7 +193,7 @@ def test_long_previous_batch_starts_right_after_it_is_closed(env):
     assert fetch.starts == 2
 
 
-def test_short_previous_batch_waits_for_interval_from_cycle_start(env):
+def test_short_previous_batch_also_starts_right_after_it_is_closed(env):
     service, fetch, world, clock = env
     service.enable(OPTIONS)
     fetch.finish(moved=2)
@@ -202,11 +202,21 @@ def test_short_previous_batch_waits_for_interval_from_cycle_start(env):
     clock.advance(60)  # партию закрыли за минуту
     close_batch(world)
     service.tick()
-    assert fetch.starts == 1  # ждём 5 минут от начала цикла, а не от закрытия
+    assert fetch.starts == 2  # пауза нужна только после пустой попытки
 
-    clock.advance(INTERVAL - 60)
+
+def test_timer_does_not_count_down_while_batch_is_processed(env):
+    service, fetch, world, clock = env
+    service.enable(OPTIONS)
+    fetch.finish(moved=2)
     service.tick()
-    assert fetch.starts == 2
+
+    clock.advance(30)
+    service.tick()
+    snapshot = service.snapshot()
+    assert snapshot["state"] == "blocked"
+    assert snapshot["blocker"] == "run"
+    assert snapshot["next_due_in"] is None or snapshot["next_due_in"] == 0
 
 
 def test_enable_while_batch_is_open_waits_and_fires_when_closed(env):
