@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref, shallowRef } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from "vue";
 import { orderIdentity } from "../stores/orderIdentity.js";
 import PreviewImage from "./PreviewImage.vue";
 import { fullPreviewUrl, previewSides } from "./previewSides.js";
@@ -81,7 +81,19 @@ function onTab(event) {
   }
 }
 
-onMounted(loadGallery);
+function onKeydown(event) {
+  if (!["Escape", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (event.key === "Escape") emit("close");
+  else step(event.key === "ArrowLeft" ? -1 : 1);
+}
+
+onMounted(() => {
+  window.addEventListener("keydown", onKeydown, true);
+  loadGallery();
+});
+onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
 </script>
 
 <template>
@@ -93,47 +105,89 @@ onMounted(loadGallery);
       aria-modal="true"
       aria-label="Превью комплекта"
       @click.self="emit('close')"
-      @keydown.esc.stop.prevent="emit('close')"
-      @keydown.left.stop.prevent="step(-1)"
-      @keydown.right.stop.prevent="step(1)"
       @keydown.tab="onTab"
     >
-      <header class="kit-preview-bar">
-        <div aria-live="polite">
-          <strong v-if="current">№ {{ current.orderNumber }} · {{ current.side === "face" ? "Лицо" : "Оборот" }}</strong>
-          <strong v-else>Превью комплекта</strong>
-          <small v-if="current?.position != null">Позиция {{ current.position }}/{{ size }}</small>
-        </div>
-        <button ref="closeButton" type="button" class="button secondary small" aria-label="Закрыть просмотр" @click="emit('close')">✕</button>
-      </header>
       <div class="kit-preview-stage" @click.self="emit('close')">
         <div v-for="slide in visibleSlides" :key="slide.key" class="kit-preview-slide" :hidden="slide !== current">
           <PreviewImage :src="slide.src" :alt="slide.filename || ''" :eager="true" @load="warm = true" />
         </div>
         <p v-if="!current && state === 'ready'" role="status">У заказов комплекта пока нет превью.</p>
       </div>
-      <footer class="kit-preview-bar kit-preview-navigation">
+      <footer class="kit-preview-toolbar">
         <button type="button" class="button secondary small" aria-label="Предыдущий макет" :aria-disabled="!canStep(-1)" @click="step(-1)">←</button>
-        <span v-if="state === 'loading'" role="status">Загружаем комплект…</span>
-        <span v-else-if="state === 'error'" role="alert">
-          Не удалось загрузить комплект.
-          <button type="button" class="button secondary small" @click="loadGallery">Повторить</button>
-        </span>
-        <span v-else-if="current" aria-live="polite">Макет {{ index + 1 }} из {{ slides.length }}</span>
+        <div v-if="current || state !== 'ready'" class="kit-preview-caption" aria-live="polite">
+          <strong v-if="current">№ {{ current.orderNumber }} · {{ current.side === "face" ? "Лицо" : "Оборот" }}</strong>
+          <small v-if="state === 'loading'" role="status">Загружаем комплект…</small>
+          <small v-else-if="state === 'error'" role="alert">
+            Не удалось загрузить комплект.
+            <button type="button" class="button secondary small" @click="loadGallery">Повторить</button>
+          </small>
+          <small v-else-if="current">
+            Макет {{ index + 1 }} из {{ slides.length }}<template v-if="current.position != null"> · Поз. {{ current.position }}/{{ size }}</template>
+          </small>
+        </div>
         <button type="button" class="button secondary small" aria-label="Следующий макет" :aria-disabled="!canStep(1)" @click="step(1)">→</button>
+        <button ref="closeButton" type="button" class="button secondary small" aria-label="Закрыть просмотр" @click="emit('close')">✕</button>
       </footer>
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-.kit-preview-lightbox{grid-template-rows:auto minmax(0,1fr) auto;gap:8px;padding:clamp(8px,2vw,24px);color:#fff}
-.kit-preview-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;max-width:94vw;padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink)}
-.kit-preview-bar small{margin-inline-start:10px;color:var(--muted)}
-.kit-preview-navigation{justify-content:center;text-align:center}
-.kit-preview-navigation .button[aria-disabled=true]{opacity:.45;cursor:default}
-.kit-preview-stage,.kit-preview-slide{display:grid;place-items:center;width:100%;height:100%;min-height:0}
-.kit-preview-slide[hidden]{display:none}
-.kit-preview-slide :deep(.preview-loader){width:100%;height:100%;max-height:100%}
-.kit-preview-slide :deep(img){max-height:100%;min-height:0}
+.kit-preview-lightbox {
+  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: clamp(8px, 1.5vw, 18px);
+  color: #fff;
+}
+.kit-preview-stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  align-self: stretch;
+  justify-self: stretch;
+  overflow: hidden;
+}
+.kit-preview-slide { position: absolute; inset: 0; pointer-events: none; }
+.kit-preview-slide :deep(.preview-loader) {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.kit-preview-slide :deep(.preview-loader img) {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  pointer-events: auto;
+}
+.kit-preview-slide :deep(.preview-load-retry) { pointer-events: auto; }
+.kit-preview-toolbar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.kit-preview-caption {
+  display: grid;
+  min-width: 0;
+  padding-inline: 4px;
+  text-align: center;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.kit-preview-caption small { color: var(--muted); }
+.kit-preview-toolbar > .button { flex: none; min-width: 32px; }
+.kit-preview-toolbar .button[aria-disabled=true] { opacity: .45; cursor: default; }
 </style>

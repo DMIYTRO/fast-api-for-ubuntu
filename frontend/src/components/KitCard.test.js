@@ -185,6 +185,21 @@ describe("KitCard", () => {
     expect(host.querySelectorAll(".kit-row[data-order]")).toHaveLength(20);
   });
 
+  it("closes on Escape after the gallery loses focus, including while orders are loading", async () => {
+    await mount();
+    api.kitOrders.mockImplementationOnce(() => new Promise(() => {}));
+    const trigger = button("Превью комплекта");
+    trigger.click();
+    await nextTick();
+    expect(document.body.querySelector(".kit-preview-lightbox")).not.toBeNull();
+
+    document.activeElement.blur();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.body.querySelector(".kit-preview-lightbox")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
   it("keeps the selected thumbnail available when the kit fails to load and allows retry", async () => {
     await mount();
     button("Показать заказы").click();
