@@ -48,6 +48,10 @@ class PrePressProfile:
     name: str
     target_dpi: float = 300.0
     min_dpi: float = 250.0
+    # Растр без разрешения в файле (JPEG/PNG без плотности): размер в мм для текста ошибки
+    # считается при этом DPI, как в программах оператора (заказ 26316564: 1254 px ≈ 160 мм).
+    # Это пересчёт для сообщения, а не измерение: файл всё равно ошибка ``resolution_missing``.
+    unspecified_raster_dpi: float = 200.0
     allowed_colorspaces: tuple[str, ...] = ("CMYK", "COLORSEPARATION")
     max_file_size_mb: float = 2000.0
     safe_zone_mm: float = 4.0

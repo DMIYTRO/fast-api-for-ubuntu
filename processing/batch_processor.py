@@ -44,7 +44,11 @@ from .pdf_resize_policy import (
     plan_pdf_page_resize,
     worst_plan,
 )
-from .profile_rules import evaluate_metadata_rules
+from .profile_rules import (
+    RESOLUTION_MISSING_REASON,
+    evaluate_metadata_rules,
+    resolution_missing_message,
+)
 
 from .filename_parser import parse_filename
 from .side_rotation import (
@@ -203,6 +207,7 @@ def _read_raster_facts(check: FileCheck, scopes: Collection[str] = ALL_SCOPES) -
     check.dpi = meta.dpi
     check.dpi_x = meta.dpi_x
     check.dpi_y = meta.dpi_y
+    check.resolution_specified = meta.resolution_specified
     check.actual_format = meta.format.upper()
     check.colorspace = meta.colorspace
     check.size_mb = meta.size_mb
@@ -1015,6 +1020,12 @@ class BatchProcessor:
         """Решение по размеру растра (геометрия); ``True`` — у коррекции хватает DPI."""
         parsed = check.parsed
         expected = self._expected_mm(check)
+        if not check.resolution_specified:
+            # Без разрешения в файле размер в мм неизвестен (72 DPI — заглушка): коррекцию
+            # не считаем, ошибку пишет ``_validate_raster_content`` (``resolution_missing``).
+            check.resample_decision = ResampleDecision.REJECT.value
+            check.resample_reason = RESOLUTION_MISSING_REASON
+            return False
         actual = (check.actual_width_mm, check.actual_height_mm)
         # The order of dimensions in the filename defines the format, not the
         # visual top of the artwork. Accept both orientations without rotating.
@@ -1144,7 +1155,18 @@ class BatchProcessor:
             dpi_x=check.dpi_x,
             dpi_y=check.dpi_y,
             correction_has_enough_dpi=correction_has_enough_dpi,
+            resolution_specified=check.resolution_specified,
         )
+        if not check.resolution_specified:
+            expected = self._expected_mm(check)
+            check.assumed_dpi = self.profile.unspecified_raster_dpi
+            _report(
+                check, "raster_metadata", "error",
+                resolution_missing_message(
+                    check.width_px, check.height_px, expected, self.profile.unspecified_raster_dpi
+                ),
+                scopes,
+            )
         for message in metadata_rules.errors:
             _report(check, "raster_metadata", "error", message, scopes)
         for message in metadata_rules.warnings:

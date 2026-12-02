@@ -73,7 +73,7 @@
 |---|---|---|
 | `pitstop:<action_id>` | pitstop | группа находок PitStop по ActionID, напр. `pitstop:2079` (обтравка), `pitstop:3004` (прозрачность), `pitstop:1153` (суммарное покрытие > 310%), `pitstop:2078` (RGB/ICC), `pitstop:1150` (разрешение) |
 | `pitstop:other` | pitstop | находка без ActionID (текст в `title`, ключ в `data.group_code`) |
-| `local:<code>` | local | локальная проверка (`services/issue_groups.py`, `_LOCAL_RULES`): `low_dpi`, `size_mismatch`, `colorspace_not_allowed`, `tiff_layers`, `pdf_error`… |
+| `local:<code>` | local | локальная проверка (`services/issue_groups.py`, `_LOCAL_RULES`): `low_dpi`, `size_mismatch`, `resolution_missing` (растр без разрешения в файле: размер в мм неизвестен), `colorspace_not_allowed`, `tiff_layers`, `pdf_error`… |
 | `local:side_rotated` | local | лицо и оборот были разной ориентации, одна сторона автоматически повёрнута на ±90° при сборке итогового PDF (`processing/side_rotation.py`): `severity: "error"`, заказ красный, печать — с подтверждением оператора; текст «Сторона <side> автоматически повёрнута на <±90>°: проверьте ориентацию и совмещение лица и оборота». Сам поворот — `auto:side_rotated` |
 | `local:other` | local | локальное сообщение вне таблицы (исходный текст в `title`) |
 | `page_rule:<code>` | local | нарушение правила страниц (жёсткая ошибка): `pdf_too_many_pages`, `order_too_many_pages`, `two_page_pdf_one_sided`, `duplex_pages_required`, `two_page_pdf_extra_sides`, `multiple_two_page_pdf` |

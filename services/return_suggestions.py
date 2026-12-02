@@ -72,6 +72,7 @@ _LOCAL_CODE_SIGNALS: Mapping[str, str] = {
     "tiff_alpha": "tiff_alpha",
     "file_unreadable": "file_unreadable",
     "size_mismatch": SIZE_MISMATCH,
+    "resolution_missing": SIZE_MISMATCH,
     "pdf_page_size": SIZE_MISMATCH,
     "correction_rejected": SIZE_MISMATCH,
 }
@@ -98,6 +99,13 @@ _RGB_COLOUR_MODEL_RE = re.compile(r"^цветовая модель (?:(?!не в
 _LOW_DPI_AFTER_CORRECTION_RE = re.compile(r"после коррекции эффективное разрешение", re.IGNORECASE)
 _SIZE_TEXT_RE = re.compile(
     r"размер (\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) мм[;,] ожидается (\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) мм",
+    re.IGNORECASE,
+)
+#: Растр без разрешения в файле (``processing.profile_rules.resolution_missing_message``):
+#: размер в мм неизвестен, а файл заведомо не того размера — причина «Розмір макета не збігається
+#: з оформленим» отмечается сама. Остальные ошибки размера только предлагаются.
+_RESOLUTION_MISSING_RE = re.compile(
+    r"^в файле не указано разрешение \(DPI\): (размер ≈[\d.x]+ мм|изображение [\dx]+ px|размер в пикселях не определён)",
     re.IGNORECASE,
 )
 _EXPECTED_RE = re.compile(r"ожидается (\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) мм", re.IGNORECASE)
@@ -196,6 +204,12 @@ def _local_evidence(message: str, file: str | None) -> str:
     match = _RASTER_DPI_RE.search(message)
     if match:
         return _short(f"{_file_prefix(file)}{_number(match.group(1))}x{_number(match.group(2))} DPI")
+    match = _RESOLUTION_MISSING_RE.search(message)
+    if match:
+        actual = match.group(1).strip()
+        expected = _EXPECTED_RE.search(message)
+        wanted = f", ожидается {float(expected.group(1)):g}x{float(expected.group(2)):g} мм" if expected else ""
+        return _short(f"{_file_prefix(file)}{actual}{wanted} (DPI в файле не указан)")
     match = _SIZE_TEXT_RE.search(message)
     if match:
         actual = f"{float(match.group(1)):g}x{float(match.group(2)):g}"
@@ -344,7 +358,8 @@ def _collect(dto: Mapping[str, Any]) -> tuple[_Hits, list[tuple[float, float]], 
         signal = _local_signal(message, dto)
         if signal is None:
             continue
-        hits.add(signal, _local_evidence(message, _file_name(item) if item else None))
+        confidence = MEDIUM if signal == SIZE_MISMATCH and not _RESOLUTION_MISSING_RE.search(message) else None
+        hits.add(signal, _local_evidence(message, _file_name(item) if item else None), confidence)
         if signal != SIZE_MISMATCH:
             continue
         size_problem = True
@@ -368,6 +383,8 @@ def _collect(dto: Mapping[str, Any]) -> tuple[_Hits, list[tuple[float, float]], 
         if found is None:
             continue
         signal, confidence = found
+        if signal == SIZE_MISMATCH:
+            confidence = MEDIUM  # 1164: страницы разного размера — не обязательно неверный формат
         hits.add(signal, _pitstop_evidence(action_id, message), confidence)
         if signal == SIZE_MISMATCH:
             size_problem = order_level_size = True

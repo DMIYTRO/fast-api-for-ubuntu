@@ -238,6 +238,22 @@ def test_other_size_messages_are_size_mismatch(reasons, message):
     assert signals(items) == ["size_mismatch"]
 
 
+def test_size_rejected_beyond_limits_is_only_suggested(reasons):
+    """Отклонённый за допусками размер с настоящим DPI — подсказка, а не выбор за оператора.
+
+    Автоматически причина «размер» отмечается только для растра без разрешения в файле
+    (``tests/test_resolution_missing.py``).
+    """
+    message = (
+        "размер 442.4x442.4 мм; ожидается 154.0x154.0 мм: для приведения к размеру без "
+        "масштабирования: обрезка 288.40x288.40 мм, до 144.2 мм с края; максимум коррекции "
+        "10.0 мм с каждого края — пришлите макет нужного размера"
+    )
+    items = suggest_return_reasons(order_dto(file_errors=[message], expected=(154.0, 154.0)), reasons)
+    size = {item["signal"]: item for item in items}["size_mismatch"]
+    assert size["confidence"] == "medium" and size["preselect"] is False
+
+
 def test_pitstop_page_size_uses_file_expected_size(reasons):
     dto = order_dto(pitstop_dto=pitstop(
         (1164, ERR, "Not all pages in the document have the same size (based on Media box) (1x on page 3)")

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from processing.models import FileCheck, OrderCheck, ParsedFilename
+from processing.profile_rules import assumed_size_mm
 
 from processing.side_rotation import side_rotation_message
 
@@ -108,6 +109,15 @@ def file_check_to_dto(
         "passed": value.passed,
         "source_folder": value.source_folder,
     }
+    if not value.resolution_specified:
+        # В файле нет разрешения: 72 DPI и размер в мм по ним — заглушка ImageMagick, их не
+        # показываем и не храним (интерфейс пишет пиксели и «не указано»).
+        dto["resolution_specified"] = False
+        for key in ("actual_width_mm", "actual_height_mm", "dpi", "dpi_x", "dpi_y"):
+            dto[key] = None
+        size = assumed_size_mm(value.width_px, value.height_px, value.assumed_dpi)
+        dto["assumed_dpi"] = value.assumed_dpi if size is not None else None
+        dto["assumed_size_mm"] = list(size) if size is not None else None
     if value.callas_source_fix is not None:
         # Файл собирается из принятого исправления Callas (``pdf_path``), а не из исходника.
         # ``bleed_only`` / ``bleed_only_reasons`` / ``baseline_pdf`` — контракт PitStop и
