@@ -1379,12 +1379,19 @@ def create_app(
         if lowres_preview_service is not None
         else _lowres_preview_service(settings)
     )
+    fetch_order_info = (
+        build_order_info_fetcher(settings.sborka_api_dir, timeout=settings.sborka_timeout_seconds)
+        if settings.sborka_enabled and (settings.fetch_exclude_rework or settings.fetch_exclude_postpress)
+        else None
+    )
     # «Получить заказ»: конфиг читается при каждом запуске, чтобы подхватить
     # монтирование сетевой папки, сделанное после старта приложения.
     application.state.order_fetch_service = (
         order_fetch_service
         if order_fetch_service is not None
-        else OrderFetchService(lambda: fetch_config_from_settings(settings))
+        else OrderFetchService(
+            lambda: fetch_config_from_settings(settings, order_info_fetcher=fetch_order_info)
+        )
     )
 
     def _auto_fetch_check_options(options: dict[str, Any]) -> CheckOptions:

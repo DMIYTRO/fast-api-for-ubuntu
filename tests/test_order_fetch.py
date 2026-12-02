@@ -114,10 +114,56 @@ def test_moves_files_and_verifies(tmp_path):
     assert result.total_bytes == 12000
     data = result.as_dict()
     assert set(data) == {
-        "moved", "copied", "skipped", "failed", "source_errors",
+        "moved", "copied", "diverted", "skipped", "failed", "source_errors",
         "duration_seconds", "total_bytes", "bytes_per_second",
     }
     assert set(data["moved"][0]) == {"name", "source", "destination", "size", "reason", "code"}
+
+
+@pytest.mark.parametrize("other_exists", [True, False])
+def test_other_unavailable_or_conflicting_keeps_source(tmp_path, other_exists):
+    digital = tmp_path / "digital" / "Auto"
+    other = digital.with_name("Other")
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    name = "test_(90x50)_4-0_(1-26317580)_face.pdf"
+    source = make(digital / name, b"artwork")
+    if other_exists:
+        make(other / name, b"different")
+    config = config_for(
+        tmp_path, (digital,), input_dir,
+        digital_auto_source=digital, exclude_postpress=True,
+        order_info_fetcher=lambda _: [{"id": "26317580", "post_text": "скругление углов : 4;"}],
+    )
+    result = run_fetch(config)
+    assert result.failed[0].code == ("name_conflict" if other_exists else "other_unavailable")
+    assert not result.moved and not result.diverted
+    assert source.read_bytes() == b"artwork"
+    assert not (input_dir / name).exists()
+    if other_exists:
+        assert (other / name).read_bytes() == b"different"
+    else:
+        assert not other.exists()
+
+
+def test_existing_file_in_alternate_destination_is_not_duplicated(tmp_path):
+    digital = tmp_path / "digital" / "Auto"
+    other = digital.with_name("Other")
+    other.mkdir(parents=True)
+    input_dir = tmp_path / "input"
+    input_dir.mkdir()
+    name = "test_(90x50)_4-0_(1-26317580)_face.pdf"
+    source = make(digital / name, b"artwork")
+    existing = make(input_dir / name, b"artwork")
+    config = config_for(
+        tmp_path, (digital,), input_dir,
+        digital_auto_source=digital, exclude_postpress=True,
+        order_info_fetcher=lambda _: [{"id": "26317580", "post_text": "сгиб : 1;"}],
+    )
+    result = run_fetch(config)
+    assert result.failed[0].code == "destination_conflict"
+    assert source.read_bytes() == existing.read_bytes() == b"artwork"
+    assert not (other / name).exists()
 
 
 def test_zero_size_is_skipped_and_kept(tmp_path):

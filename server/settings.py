@@ -408,6 +408,8 @@ class Settings:
     # Параллельные сборки итоговых PDF в одном запросе «В печать» (services/order_workflow.py).
     print_build_workers: int = 8
     fetch_mode: str = "move"
+    fetch_exclude_rework: bool = False
+    fetch_exclude_postpress: bool = False
     # Файл, изменённый позже этого, ещё дописывается клиентом — не трогаем.
     fetch_min_age_seconds: float = 10.0
     fetch_retries: int = 3
@@ -720,6 +722,8 @@ class Settings:
             fetch_workers=_env_int("IMAGE_MAGIC_FETCH_WORKERS", 4, minimum=1, maximum=32),
             print_build_workers=_env_int("IMAGE_MAGIC_PRINT_BUILD_WORKERS", 8, minimum=1, maximum=8),
             fetch_mode=_env_fetch_mode("IMAGE_MAGIC_FETCH_MODE"),
+            fetch_exclude_rework=_env_bool("IMAGE_MAGIC_FETCH_EXCLUDE_REWORK", False),
+            fetch_exclude_postpress=_env_bool("IMAGE_MAGIC_FETCH_EXCLUDE_POSTPRESS", False),
             fetch_min_age_seconds=_env_float(
                 "IMAGE_MAGIC_FETCH_MIN_AGE_SECONDS", 10.0, minimum=0.0, maximum=86400.0
             ),

@@ -82,6 +82,7 @@ it("starts one check of the working folder after the requested fetch finishes", 
 
 it.each([
   ["an empty fetch", { ...finished, result: {} }],
+  ["a fetch diverted entirely to Other", { ...finished, result: { diverted: [{ name: "other.pdf" }] } }],
   ["a partial failure", { ...finished, result: { ...finished.result, failed: [{ name: "other.pdf" }] } }],
   ["a cancelled fetch", { ...finished, state: "cancelled" }],
   ["a different job", { ...finished, job_id: "another-job" }],

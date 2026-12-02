@@ -30,6 +30,7 @@ from services.order_fetch import (
     run_fetch,
     scan_fetch,
 )
+from services.sborka_integration import build_order_info_fetcher
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -78,13 +79,20 @@ def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     try:
-        config = fetch_config_from_settings(_settings(args))
+        settings = _settings(args)
+        fetcher = (
+            build_order_info_fetcher(settings.sborka_api_dir, timeout=settings.sborka_timeout_seconds)
+            if settings.sborka_enabled and (settings.fetch_exclude_rework or settings.fetch_exclude_postpress)
+            else None
+        )
+        config = fetch_config_from_settings(settings, order_info_fetcher=fetcher)
+        if args.dry_run:
+            plan = scan_fetch(dataclasses.replace(config, log_path=None))
     except (FetchConfigError, ValueError) as exc:
         print(f"Ошибка конфигурации: {exc}", file=sys.stderr)
         return 2
 
     if args.dry_run:
-        plan = scan_fetch(dataclasses.replace(config, log_path=None))
         data = plan.as_dict()
         if args.json:
             print(json.dumps(data, ensure_ascii=False, indent=2))
@@ -128,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         _print_items("Перенесено", data["moved"])
         _print_items("Скопировано", data["copied"])
+        _print_items("Перенесено в Other", data["diverted"])
         _print_items("Пропущено", data["skipped"])
         _print_items("Ошибки", data["failed"])
         for error in data["source_errors"]:

@@ -233,6 +233,7 @@ class AutoFetchService:
             "fetch_state": (snapshot or {}).get("state") if mine else None,
             "moved": len(result.get("moved") or []),
             "copied": len(result.get("copied") or []),
+            "diverted": len(result.get("diverted") or []),
             "failed": len(result.get("failed") or []),
             "run_id": None,
             "outcome": "",

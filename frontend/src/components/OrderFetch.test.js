@@ -90,6 +90,29 @@ describe("order fetch formatting", () => {
     expect(summary.problems).toEqual(["b.pdf — не удалось удалить исходник: нет доступа"]);
     expect(summary.ok).toBe(false);
   });
+  it("summarizes diverted files separately and keeps legacy results compatible", () => {
+    const summary = summarizeFetch(done({
+      diverted: [
+        { name: "a.pdf", source: "/in/a.pdf", destination: "/in/Other/a.pdf", size: 12, reason: "тип заказа не распознан", code: "unknown_order_type" },
+        { name: "b.pdf", reason: "metadata недоступна", code: "order_metadata_unavailable" },
+      ],
+    }));
+    expect(summary.headline).toContain("Перенесено в Other 2");
+    expect(summary.divertedReasons).toEqual([
+      "a.pdf — тип заказа не распознан",
+      "b.pdf — metadata недоступна",
+    ]);
+    expect(summary.ok).toBe(true);
+    expect(summarizeFetch(done()).divertedReasons).toEqual([]);
+  });
+
+  it("shows blocked order metadata as a failed completed fetch", () => {
+    const snapshot = { ...done(), state: "failed", error: "Не удалось получить metadata заказов", result: { failed: [{ name: "order.pdf", code: "order_metadata_unavailable", reason: "Metadata недоступна" }] } };
+    const summary = summarizeFetch(snapshot);
+    expect(summary.headline).toContain("завершилось с ошибкой: Не удалось получить metadata заказов");
+    expect(summary.problems).toEqual(["order.pdf — Metadata недоступна"]);
+    expect(summary.ok).toBe(false);
+  });
   it("adds duration and average speed when files were transferred", () => {
     const summary = summarizeFetch(done({ moved: [{ name: "a.pdf" }], duration_seconds: 12.2, bytes_per_second: 54 * MB }));
     expect(summary.headline).toBe("Перенесено 1 · пропущено 0 · ошибки 0 · за 12 с · 54,0 МБ/с");
@@ -243,5 +266,28 @@ describe("OrderFetch panel and header button", () => {
     expect(panel.querySelector(".run-waiting-marker")).not.toBeNull();
     expect(panel.querySelector(".run-progress-label").textContent).toContain("Получение прервано");
     expect(panel.querySelector(".order-fetch-problems li").textContent).toBe("b.pdf — отменено");
+  });
+
+  it("renders diverted reasons separately from ordinary transfer errors", async () => {
+    vi.spyOn(orderFetchApi, "start").mockResolvedValue(done({ diverted: [{ name: "order.pdf", reason: "metadata недоступна", code: "order_metadata_unavailable" }] }));
+    const panel = mount(OrderFetch);
+    await useOrderFetchStore().start();
+    await flush();
+    expect(panel.querySelector(".run-progress-label").textContent).toContain("Перенесено в Other 1");
+    expect(panel.querySelector(".order-fetch-diverted summary").textContent).toContain("(1)");
+    expect(panel.querySelector(".order-fetch-diverted li").textContent).toBe("order.pdf — metadata недоступна");
+    expect(panel.querySelector(".order-fetch-problems:not(.order-fetch-diverted)")).toBeNull();
+  });
+
+  it("renders order metadata failure state and its operator summary", async () => {
+    vi.spyOn(orderFetchApi, "start").mockResolvedValue({
+      ...done({ failed: [{ name: "order.pdf", code: "order_metadata_unavailable", reason: "Metadata недоступна" }] }),
+      state: "failed", error: "Не удалось получить metadata заказов",
+    });
+    const panel = mount(OrderFetch);
+    await useOrderFetchStore().start();
+    await flush();
+    expect(panel.querySelector(".run-progress-label").textContent).toContain("завершилось с ошибкой");
+    expect(panel.querySelector(".order-fetch-problems li").textContent).toBe("order.pdf — Metadata недоступна");
   });
 });
