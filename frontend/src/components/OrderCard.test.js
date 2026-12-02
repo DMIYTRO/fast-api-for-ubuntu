@@ -41,6 +41,63 @@ describe("OrderCard export", () => {
   });
 });
 
+describe("OrderCard source download", () => {
+  const file = (id, name, side) => ({ id, filename: name, name, side, source_url: `/api/files/${id}/source` });
+
+  it("puts a single download icon next to the PDF icon for one source file", () => {
+    const host = mount({
+      order_id: "3", status: "passed", pdf_url: "/api/orders/3/pdf?run_id=run-1",
+      files: [file("11", "26300001_face.pdf", "face")],
+    });
+
+    const links = host.querySelectorAll(".export-links a");
+    expect(links).toHaveLength(2);
+    const source = host.querySelector(".order-source-link");
+    expect(source.tagName).toBe("A");
+    expect(source.getAttribute("href")).toBe("/api/files/11/source?download=1");
+    expect(source.getAttribute("download")).toBe("26300001_face.pdf");
+    expect(source.getAttribute("aria-label")).toBe("Скачать исходный файл");
+    expect(source.querySelector("svg")).not.toBeNull();
+    expect(links[0].getAttribute("aria-label")).toBe("Открыть PDF заказа");
+  });
+
+  it("opens a menu with every file under its own name when there are several", async () => {
+    const host = mount({
+      order_id: "4", status: "passed", pdf_url: "/api/orders/4/pdf?run_id=run-1",
+      files: [file("21", "order_back.tif", "back"), file("20", "order_face.tif", "face")],
+    });
+
+    const button = host.querySelector("button.order-source-link");
+    expect(button.getAttribute("aria-label")).toBe("Скачать исходные файлы (2)");
+    expect(host.querySelector(".source-menu-list")).toBeNull();
+
+    button.click();
+    await nextTick();
+    const items = [...host.querySelectorAll(".source-menu-list a")];
+    expect(items.map((a) => a.getAttribute("href"))).toEqual([
+      "/api/files/21/source?download=1", "/api/files/20/source?download=1",
+    ]);
+    expect(items.map((a) => a.getAttribute("download"))).toEqual(["order_back.tif", "order_face.tif"]);
+    expect(items[0].textContent).toContain("Оборот");
+    expect(items[1].textContent).toContain("Лицо");
+
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await nextTick();
+    expect(host.querySelector(".source-menu-list")).toBeNull();
+  });
+
+  it("shows the download icon even when the order has no built PDF", () => {
+    const host = mount({ order_id: "5", status: "error", files: [file("30", "bad.jpg", "face")] });
+    expect(host.querySelector(".order-pdf-link:not(.order-source-link)")).toBeNull();
+    expect(host.querySelector("a.order-source-link").getAttribute("href")).toBe("/api/files/30/source?download=1");
+  });
+
+  it("has no download icon without source files", () => {
+    const host = mount({ order_id: "6", status: "passed", files: [] });
+    expect(host.querySelector(".order-source-link")).toBeNull();
+  });
+});
+
 describe("OrderCard processing failures", () => {
   it("shows PDF processing errors and explains why PitStop has no report", async () => {
     const host = mount({

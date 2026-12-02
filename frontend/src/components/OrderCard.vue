@@ -53,6 +53,36 @@ const files = computed(() => (props.order.files || props.order.file_results || [
 const sourceFixFiles = computed(() => (props.order.pdf_path || props.order.pdf_url ? [] : files.value.filter((file) => file.callas_fixable && file.callas_fix_file_id)));
 const face = computed(() => files.value.find((file) => String(file.side || file.parsed?.side).toLowerCase() === "face") || files.value[0]);
 const back = computed(() => files.value.find((file) => String(file.side || file.parsed?.side).toLowerCase() === "back"));
+// Скачивание исходных файлов клиента: один файл — прямая ссылка, несколько (лицо/оборот) — меню.
+const SOURCE_SIDE_LABELS = { face: "Лицо", back: "Оборот" };
+const sourceDownloads = computed(() => files.value
+  .filter((file) => file.id || file.source_url)
+  .map((file) => {
+    const base = file.source_url || `/api/files/${file.id}/source`;
+    const side = String(file.side || file.parsed?.side || "").toLowerCase();
+    return {
+      key: file.id || file.filename || file.name,
+      name: file.filename || file.name || "файл",
+      side: SOURCE_SIDE_LABELS[side] || "",
+      href: `${base}${base.includes("?") ? "&" : "?"}download=1`,
+    };
+  }));
+const sourceMenuOpen = ref(false);
+const sourceMenuRoot = ref(null);
+const closeSourceMenu = () => { sourceMenuOpen.value = false; };
+const onSourceMenuPointer = (event) => { if (!sourceMenuRoot.value?.contains(event.target)) closeSourceMenu(); };
+const onSourceMenuKey = (event) => { if (event.key === "Escape") closeSourceMenu(); };
+watch(sourceMenuOpen, (open) => {
+  if (typeof document === "undefined") return;
+  const method = open ? "addEventListener" : "removeEventListener";
+  document[method]("pointerdown", onSourceMenuPointer);
+  document[method]("keydown", onSourceMenuKey);
+});
+onBeforeUnmount(() => {
+  if (typeof document === "undefined") return;
+  document.removeEventListener("pointerdown", onSourceMenuPointer);
+  document.removeEventListener("keydown", onSourceMenuKey);
+});
 const parsed = computed(() => face.value?.parsed || {});
 const flattenedTiffs = computed(() => files.value.filter((file) => file.tiff_flattened));
 // Несведённая прозрачность TIFF сведена на белый фон при сборке PDF.
@@ -512,8 +542,9 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
     <OrderActions v-if="runId" :run-id="runId" :order-id="String(actionId)" />
     <footer class="order-footer">
       <span class="muted">Причины возврата настраиваются кнопкой 💬 в заголовке</span>
-      <nav v-if="order.pdf_url || order.pdf_path" class="export-links">
+      <nav v-if="order.pdf_url || order.pdf_path || sourceDownloads.length" class="export-links">
         <a
+          v-if="order.pdf_url || order.pdf_path"
           class="order-pdf-link"
           :href="order.pdf_url || `/api/orders/${id}/pdf`"
           target="_blank"
@@ -527,6 +558,45 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
             <path d="M7 17v-5h1.5a1.25 1.25 0 0 1 0 2.5H7M11 17v-5h.5a2.5 2.5 0 0 1 0 5H11M15.5 17v-5H18m-2.5 2.5h2" />
           </svg>
         </a>
+        <a
+          v-if="sourceDownloads.length === 1"
+          class="order-pdf-link order-source-link"
+          :href="sourceDownloads[0].href"
+          :download="sourceDownloads[0].name"
+          aria-label="Скачать исходный файл"
+          :title="`Скачать исходный файл: ${sourceDownloads[0].name}`"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 2h10l6 6v14H4zM14 2v6h6" />
+            <path d="M12 11v7m-3-3 3 3 3-3" />
+          </svg>
+        </a>
+        <span v-else-if="sourceDownloads.length > 1" ref="sourceMenuRoot" class="source-menu">
+          <button
+            type="button"
+            class="order-pdf-link order-source-link"
+            :aria-label="`Скачать исходные файлы (${sourceDownloads.length})`"
+            :title="`Скачать исходные файлы (${sourceDownloads.length})`"
+            aria-haspopup="true"
+            :aria-expanded="sourceMenuOpen"
+            @click="sourceMenuOpen = !sourceMenuOpen"
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 2h10l6 6v14H4zM14 2v6h6" />
+              <path d="M12 11v7m-3-3 3 3 3-3" />
+            </svg>
+          </button>
+          <ul v-if="sourceMenuOpen" class="source-menu-list" role="menu">
+            <li v-for="item in sourceDownloads" :key="item.key" role="none">
+              <a :href="item.href" :download="item.name" role="menuitem" :title="item.name" @click="closeSourceMenu">
+                <span v-if="item.side" class="source-menu-side">{{ item.side }}</span>
+                <span class="source-menu-name">{{ item.name }}</span>
+              </a>
+            </li>
+          </ul>
+        </span>
       </nav>
     </footer>
   </article>
@@ -544,5 +614,62 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
 .order-pdf-link:hover,
 .order-pdf-link:focus-visible {
   background: var(--surface-2);
+}
+
+button.order-pdf-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--brand-ink);
+  cursor: pointer;
+}
+
+.source-menu {
+  position: relative;
+  display: inline-flex;
+}
+
+.source-menu-list {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 6;
+  min-width: 220px;
+  max-width: min(420px, 80vw);
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+}
+
+.source-menu-list a {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.source-menu-list a:hover,
+.source-menu-list a:focus-visible {
+  background: var(--surface-2);
+}
+
+.source-menu-side {
+  flex: none;
+  min-width: 52px;
+  font-weight: 700;
+  color: var(--ink-2);
+}
+
+.source-menu-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

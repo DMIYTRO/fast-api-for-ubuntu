@@ -398,6 +398,12 @@ def _order_pdf_filename(order: dict[str, Any], target: Path) -> str:
     return source.with_suffix(".pdf").name
 
 
+def _source_download_name(item: dict[str, Any], target: Path) -> str:
+    """Имя исходного файла для скачивания: имя клиента из записи, иначе имя на диске."""
+    recorded = Path(str(item.get("name") or item.get("filename") or "")).name
+    return recorded or target.name
+
+
 def _layered_tiff_export_path(source: Path) -> Path:
     return source_output_root(source) / "PDF" / f"{source.stem}_layered-composite.pdf"
 
@@ -1747,14 +1753,23 @@ def create_app(
     @application.get(
         "/api/files/{file_id}/source", dependencies=[Depends(protected)]
     )
-    def source_file(request: Request, file_id: str) -> FileResponse:
+    def source_file(request: Request, file_id: str, download: bool = False) -> FileResponse:
         coordinator = _get_coordinator(request)
         match = coordinator.find_file_by_id(file_id)
         if match is None:
             run, item = _find_file(coordinator, file_id)
         else:
             run, item = match
-        return FileResponse(_safe_result_path(run, item.get("path")))
+        target = _safe_result_path(run, item.get("path"))
+        if not download:
+            return FileResponse(target)
+        # Скачивание: имя файла клиента (после переноса в Processed/Troubles имя на диске
+        # может отличаться из-за конфликта «name (2).ext»).
+        return FileResponse(
+            target,
+            filename=_source_download_name(item, target),
+            content_disposition_type="attachment",
+        )
 
     @application.get(
         "/api/files/{file_id}/preview", dependencies=[Depends(protected)]

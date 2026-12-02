@@ -1,5 +1,5 @@
 <script setup>
-import { computed, ref } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useKitsStore } from "../stores/kits.js";
 import { useChecksStore } from "../stores/checks.js";
 import { orderIdentity } from "../stores/orderIdentity.js";
@@ -19,6 +19,7 @@ const kits = useKitsStore();
 const checks = useChecksStore();
 const showMissing = ref(false);
 const commentOpen = ref(false);
+const root = ref(null);
 
 const main = computed(() => String(props.summary.main_id));
 // Живая сводка из стора (перечитывается по событиям запуска).
@@ -75,6 +76,19 @@ const openOrder = computed(() => {
   return result ? { ...item, action_result: result } : item;
 });
 
+// Раскрытый заказ появляется под своей строкой, часто ниже видимой области: подводим строку
+// к верху экрана (под липкую шапку, см. scroll-margin-top у .kit-row) и переносим фокус на карточку.
+watch(() => view.value.expandedId, async (id) => {
+  if (!id) return;
+  await nextTick();
+  const card = root.value?.querySelector(".kit-full");
+  const row = [...(root.value?.querySelectorAll(".kit-row[data-order]") || [])].find((node) => node.dataset.order === id);
+  if (!card || !row) return;
+  const calm = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  if (typeof row.scrollIntoView === "function") row.scrollIntoView({ block: "start", behavior: calm ? "auto" : "smooth" });
+  card.focus({ preventScroll: true });
+});
+
 function onRowClick(event, item) {
   if (event.target.closest("button, input, a, label")) return;
   kits.expand(main.value, idOf(item));
@@ -88,7 +102,7 @@ function togglePageSelection() {
 </script>
 
 <template>
-  <article class="order-card kit-card" :class="`order-${kit.status || 'detected'}`" :data-kit="main">
+  <article ref="root" class="order-card kit-card" :class="`order-${kit.status || 'detected'}`" :data-kit="main">
     <header class="order-head kit-head">
       <div>
         <p class="eyebrow">Комплект · {{ size }} {{ plural(size, "заказ", "заказа", "заказов") }}</p>
@@ -150,7 +164,7 @@ function togglePageSelection() {
             <span class="kit-who"><b>№{{ item.order_id }}</b><em v-if="isMain(item)" class="kit-main-tag">главный</em><small>{{ orderLabel(item) }}</small></span>
             <span class="kit-issue" :class="`issue-${mainIssue(item).severity}`">{{ mainIssue(item).text }}<span v-if="mainIssue(item).more" class="kit-more">+{{ mainIssue(item).more }}</span><small v-if="failedResult(item)" class="kit-row-result" :title="failedResult(item).text">{{ failedResult(item).text }}</small></span>
           </div>
-          <div v-if="openOrder && view.expandedId === idOf(item)" class="kit-full">
+          <div v-if="openOrder && view.expandedId === idOf(item)" class="kit-full" tabindex="-1">
             <button type="button" class="kit-link kit-full-close" :aria-label="`Свернуть заказ ${item.order_id}`" @click="kits.expand(main, idOf(item))"><svg class="kit-toggle-icon flipped" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 8 10 12.5 14.5 8" /></svg>Свернуть заказ</button>
             <RunOrderCard :order="openOrder" :run-id="runId" :reasons="reasons" />
           </div>
@@ -175,6 +189,8 @@ function togglePageSelection() {
 /* Без цветных полос слева (как у карточки заказа): статус комплекта — в плашке заголовка,
    статус строки — точкой у позиции; полосы карточки, строк и раскрытого заказа накладывались. */
 .kit-meta{align-items:center}
+.kit-row{scroll-margin-top:84px}
+.kit-full:focus{outline:none}
 .kit-incomplete{border:1px solid var(--amber-line);border-radius:99px;background:var(--amber-bg);color:var(--amber-ink);padding:2px 8px;font:inherit;font-size:11px;font-weight:800;cursor:pointer}
 .kit-missing{padding:8px 18px;border-bottom:1px solid var(--line);background:var(--amber-bg);color:var(--amber-ink);font-size:12px;overflow-wrap:anywhere}
 .kit-summary{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:9px 18px;background:var(--surface-2)}

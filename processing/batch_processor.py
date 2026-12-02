@@ -92,6 +92,9 @@ DPI_EPSILON = 0.01
 SCOPE_GEOMETRY = "geometry"
 SCOPE_CONTENT = "content"
 ALL_SCOPES = frozenset({SCOPE_GEOMETRY, SCOPE_CONTENT})
+#: Запас на ошибку float при сравнении размера с допуском (94.9 − 94.0 = 0.9000000000000057).
+SIZE_EPSILON_MM = 1e-6
+
 CHECK_SCOPES: Mapping[str, str] = MappingProxyType({
     # PDF
     "pdf_structure": SCOPE_GEOMETRY,  # не открывается/зашифрован/нет страниц: печатается исправленный файл
@@ -777,7 +780,7 @@ class BatchProcessor:
                     "или пришлите PDF нужного размера",
                     scopes,
                 )
-            elif self._pdf_page_deviation(actual, expected) > self.profile.metadata_tolerance_mm:
+            elif self._pdf_page_deviation(actual, expected) > self.profile.metadata_tolerance_mm + SIZE_EPSILON_MM:
                 _report(
                     check, "pdf_page_size_tolerance", "warning",
                     f"PDF страница {page.page_number} имеет размер "
@@ -1179,7 +1182,7 @@ class BatchProcessor:
         check.downsampled_from_dpi = source_dpi
 
     def _dimensions_match(self, actual: tuple[float, float], expected: tuple[float, float]) -> bool:
-        return all(abs(a - e) <= self.tolerance_mm for a, e in zip(actual, expected))
+        return all(abs(a - e) <= self.tolerance_mm + SIZE_EPSILON_MM for a, e in zip(actual, expected))
 
     @staticmethod
     def _raster_size_fix(check: FileCheck, *, auto: bool) -> "dict[str, object] | None":

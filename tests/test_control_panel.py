@@ -276,6 +276,51 @@ class ControlPanelTests(unittest.TestCase):
             b"back-preview",
         )
 
+    def test_source_file_download_is_attachment_named_after_the_client_file(self):
+        self.adapter_type = OneOrderAdapter
+        self.login()
+        response = self.client.post(
+            "/api/checks",
+            json={"input_path": str(self.root), "direction": "digital",
+                  "create_pdfs": True, "generate_previews": True,
+                  "copy_failures": False},
+        )
+        run_id = response.json()["id"]
+        self.client.app.state.coordinator.wait_for(run_id, timeout=2)
+        file_result = self.client.get(f"/api/checks/{run_id}/orders").json()["items"][0]["files"][0]
+
+        plain = self.client.get(file_result["source_url"])
+        self.assertEqual(plain.content, b"source-image")
+        self.assertNotIn("attachment", plain.headers.get("content-disposition", ""))
+
+        download = self.client.get(f"{file_result['source_url']}?download=1")
+        self.assertEqual(download.status_code, 200)
+        self.assertEqual(download.content, b"source-image")
+        self.assertEqual(
+            download.headers["content-disposition"], 'attachment; filename="sample-face.jpg"'
+        )
+
+        self.client.post("/api/auth/logout")
+        self.assertEqual(
+            self.client.get(f"{file_result['source_url']}?download=1").status_code, 401
+        )
+
+    def test_source_download_name_prefers_client_name_and_keeps_cyrillic(self):
+        item = {"name": "26306361 макет (face).pdf", "path": "/x/Processed/other (2).pdf"}
+        self.assertEqual(
+            control_panel._source_download_name(item, Path("/x/Processed/other (2).pdf")),
+            "26306361 макет (face).pdf",
+        )
+        self.assertEqual(
+            control_panel._source_download_name(
+                {"name": "../../etc/passwd"}, Path("/x/real.pdf")
+            ),
+            "passwd",
+        )
+        self.assertEqual(
+            control_panel._source_download_name({}, Path("/x/real.pdf")), "real.pdf"
+        )
+
     def test_thumbnail_and_full_preview_urls_use_stable_file_id_and_external_cache(self):
         self.adapter_type = OneOrderAdapter
         self.login()
