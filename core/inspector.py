@@ -28,6 +28,9 @@ class ImageMetadata:
     image_type: str
     depth_bits: str
     size_mb: float
+    # False — в файле нет физического разрешения (JPEG с JFIF ``units=0`` и плотностью 1:1,
+    # PNG без pHYs): ImageMagick тогда подставляет 72, и DPI/размер в мм по нему — выдумка.
+    resolution_specified: bool = True
 
 
 @dataclass(frozen=True)
@@ -346,6 +349,23 @@ def inspect_raster(image_path: str) -> RasterInspection:
 _LAZY_FIELDS = ("icc_profile", "image_type", "depth_bits")
 
 
+#: Разрешение, которое ImageMagick подставляет файлу без физической плотности.
+_DEFAULT_RESOLUTION = 72.0
+
+
+def resolution_is_specified(units: str, res_x: float, res_y: float) -> bool:
+    """Есть ли в файле настоящее разрешение.
+
+    ``Units: Undefined`` с плотностью 72 (или меньше) — заглушка ImageMagick: так выглядят
+    JPEG с JFIF ``units=0, density 1:1`` и PNG без pHYs. Заказ 26316564: JPEG 1254×1254 px
+    «имел» 72 DPI и 442.4×442.4 мм вместо ~160 мм. Плотность без единиц, но не 72 (JFIF
+    ``units=0, 300:300``), и 72 DPI с явными единицами остаются как были.
+    """
+    if "Undefined" not in (units or ""):
+        return True
+    return max(res_x, res_y) > _DEFAULT_RESOLUTION + 0.01
+
+
 def _build_metadata_values(
     image_path: str,
     *,
@@ -386,6 +406,7 @@ def _build_metadata_values(
         height_mm=height_mm,
         colorspace=colorspace,
         size_mb=size_mb,
+        resolution_specified=resolution_is_specified(units, res_x, res_y),
     )
 
 
@@ -502,5 +523,6 @@ def inspect_file_full(image_path: str) -> ImageMetadata:
         icc_profile=icc_profile,
         image_type=img_type,
         depth_bits=depth,
-        size_mb=size_mb
+        size_mb=size_mb,
+        resolution_specified=resolution_is_specified(units, res_x, res_y),
     )

@@ -51,6 +51,12 @@ class FileCheck:
     dpi: Optional[float] = None
     dpi_x: Optional[float] = None
     dpi_y: Optional[float] = None
+    # False — в растре нет физического разрешения (ImageMagick подставил 72 DPI): ``dpi*`` и
+    # ``actual_*_mm`` — заглушка, размер в мм определить нельзя (``core.inspector``).
+    resolution_specified: bool = True
+    # DPI, при котором для текста ошибки и карточки пересчитан размер растра без разрешения
+    # (``PrePressProfile.unspecified_raster_dpi``); None — разрешение в файле есть.
+    assumed_dpi: Optional[float] = None
     width_px: Optional[int] = None
     height_px: Optional[int] = None
     actual_format: Optional[str] = None

@@ -129,7 +129,7 @@ RULES: tuple[ReturnReasonRule, ...] = (
         SIZE_MISMATCH,
         "Розмір макета не збігається з оформленим, переоформіть замовлення або завантажте "
         "правильний макет",
-        MEDIUM,
+        HIGH,  # medium ставит детектор, кроме отклонённого за допусками размера
     ),
     ReturnReasonRule("tiff_layers", "Шари потрібно зводити в Background/Фон", HIGH),
     ReturnReasonRule("tiff_alpha", "Альфа канали неприпустимі", HIGH),

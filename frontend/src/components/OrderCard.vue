@@ -163,9 +163,21 @@ const successful = computed(() => {
   return execution === "completed" && ["passed", "ok", "success"].includes(verdict);
 });
 const value = (input, suffix = "") => input != null && input !== "" ? `${input}${suffix}` : "—";
-const size = (file) => file ? `${formatMm(file.width_mm ?? file.actual_width_mm)} × ${formatMm(file.height_mm ?? file.actual_height_mm)} мм` : "—";
+// Растр без разрешения в файле: мм и DPI неизвестны (72 — заглушка), показываем пиксели.
+const size = (file) => {
+  if (!file) return "—";
+  if (file.resolution_specified === false) {
+    // Разрешения в файле нет: пересчёт пикселей при assumed_dpi (как в программах оператора).
+    const [w, h] = file.assumed_size_mm || [];
+    return w && h
+      ? `≈${formatMm(w)} × ${formatMm(h)} мм (при ${Math.round(file.assumed_dpi)} DPI)`
+      : `${value(file.width_px)} × ${value(file.height_px)} px`;
+  }
+  return `${formatMm(file.width_mm ?? file.actual_width_mm)} × ${formatMm(file.height_mm ?? file.actual_height_mm)} мм`;
+};
 const dpi = (file) => {
   if (!file) return "—";
+  if (file.resolution_specified === false) return "Не указано в файле";
   if (file.pdf_content_type === "vector") return "Вектор";
   const x = file.dpi_x ?? file.pdf_min_dpi ?? file.dpi;
   const y = file.dpi_y ?? file.pdf_min_dpi ?? file.dpi;
