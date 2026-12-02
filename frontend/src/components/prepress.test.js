@@ -63,6 +63,16 @@ describe("ICC off badge", () => {
     expect(iccOff({})).toBeNull();
   });
 
+  it("shows the badge for a CMYK raster whose ICC tag was stripped at PDF build", () => {
+    const files = [{ name: "a-face.tif", processing_actions: [{ kind: "strip_icc" }] }, { name: "a-back.tif", processing_actions: [] }];
+    const text = iccOff({ files });
+    expect(text).toContain("ICC-профиль растра CMYK снят");
+    expect(text).toContain("a-face.tif");
+    expect(text).not.toContain("a-back.tif");
+    expect(iccOff({ files: [{ name: "x.tif", processing_actions: [{ kind: "dpi_downsample" }] }] })).toBeNull();
+    expect(iccOff({ color_conversion: { status: "failed", icc_removed: true }, files })).toContain("a-face.tif");
+  });
+
   it("reports a removed output profile (OutputIntent) without ICC objects", () => {
     const text = iccOff({ color_conversion: { status: "converted", icc_removed: true, icc_pages: [], output_intent_removed: true } });
     expect(text).toContain("выходной профиль (OutputIntent) удалён");

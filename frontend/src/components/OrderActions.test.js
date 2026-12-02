@@ -22,3 +22,19 @@ it("loads recorded actions on demand and refreshes when reopened", async () => {
   await flushPromises();
   expect(load.mock.calls.length).toBeGreaterThanOrEqual(2);
 });
+
+it("names each automatic operation by its kind, not as an ICC removal", async () => {
+  vi.spyOn(api, "orderActions").mockResolvedValue({ items: [{ id: "r:2", label: "Проверка завершена", created_at: "2026-12-02", details: { operations: [
+    { kind: "strip_icc", file: "a-face.tif" },
+    { kind: "side_rotation", file: "a-back.tif" },
+    { kind: "size_correction", file: "b.tif" },
+  ] } }] });
+  host = document.createElement("div"); document.body.append(host);
+  app = createApp(OrderActions, { runId: "r", orderId: "42:1" }); app.mount(host);
+  const details = host.querySelector("details");
+  details.open = true; details.dispatchEvent(new Event("toggle"));
+  await flushPromises();
+  expect(host.textContent).toContain("ICC-профиль растра CMYK удалён: a-face.tif");
+  expect(host.textContent).toContain("Сторона повёрнута: a-back.tif");
+  expect(host.textContent).toContain("Размер скорректирован: b.tif");
+});

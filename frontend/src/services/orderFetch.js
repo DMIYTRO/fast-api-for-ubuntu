@@ -4,6 +4,10 @@ import { request } from "./api.js";
 export const orderFetchApi = {
   start: () => request("/api/order-fetch", { method: "POST" }),
   status: () => request("/api/order-fetch"),
+  // Таймер «Получить заказ» (services/auto_fetch.py): состояние и включение/выключение.
+  autoStatus: () => request("/api/order-fetch/auto"),
+  autoSwitch: (enabled, options) =>
+    request("/api/order-fetch/auto", { method: "PUT", body: JSON.stringify(enabled ? { enabled, options } : { enabled }) }),
 };
 
 export const FETCH_RUNNING_STATES = ["scanning", "copying"];
@@ -123,4 +127,30 @@ export function summarizeFetch(snapshot) {
     sourceErrors,
     sourceWarnings,
   };
+}
+
+// m:ss до следующего срабатывания таймера.
+export function formatCountdown(seconds) {
+  const total = Math.max(0, Math.ceil(Number(seconds) || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+// Подпись таймера: что он делает или чего ждёт. secondsLeft — оставшееся до срабатывания.
+export function autoFetchLabel(snapshot, secondsLeft = snapshot?.next_due_in) {
+  if (!snapshot?.enabled && !["fetching", "starting_check"].includes(snapshot?.state)) return "";
+  switch (snapshot.state) {
+    case "fetching": return "Таймер: получаем заказы…";
+    case "starting_check": return "Таймер: запускаем проверку…";
+    case "waiting_interval": return `Следующее получение через ${formatCountdown(secondsLeft)}`;
+    case "blocked": {
+      if (snapshot.blocker === "run") return "Ждём: идёт проверка или нужны решения по заказам";
+      if (snapshot.blocker === "files") {
+        const count = Number(snapshot.pending_files) || 0;
+        return `Ждём решений: в рабочей папке остались файлы${count ? ` (${count})` : ""}`;
+      }
+      if (snapshot.blocker === "manual_fetch") return "Ждём: идёт ручное получение заказов";
+      return snapshot.error || "Ждём: рабочая папка недоступна";
+    }
+    default: return "";
+  }
 }

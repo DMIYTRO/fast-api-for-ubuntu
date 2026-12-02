@@ -1,7 +1,8 @@
 <script setup>
 // showFetch/fetchBusy — кнопка «Получить заказ» (только на рабочем пульте, см. OrderFetch.vue).
-defineProps({ path: String, status: String, connection: String, showFetch: Boolean, fetchBusy: Boolean });
-defineEmits(["new-check", "fetch-orders", "logout"]);
+// autoFetch* — кнопка-переключатель таймера «Получить заказ» (stores/autoFetch.js) и его подпись.
+defineProps({ path: String, status: String, connection: String, showFetch: Boolean, fetchBusy: Boolean, showAutoFetch: Boolean, autoFetchOn: Boolean, autoFetchBusy: Boolean, autoFetchLabel: String });
+defineEmits(["new-check", "fetch-orders", "toggle-auto-fetch", "logout"]);
 import { theme, toggleTheme } from "../theme.js";
 
 const labels = { queued: "В очереди", running: "Проверка идёт", waiting_confirmation: "Нужно решение", completed: "Готово", failed: "Ошибка", cancelled: "Отменено" };
@@ -30,6 +31,8 @@ const labels = { queued: "В очереди", running: "Проверка идё�
     <div class="header-actions">
       <RouterLink class="button ghost small" to="/history">История</RouterLink>
       <button v-if="showFetch" class="button ghost small order-fetch-button" type="button" :disabled="fetchBusy" :aria-busy="fetchBusy" title="Получить файлы в рабочую папку и запустить проверку" @click="$emit('fetch-orders')">Получить заказ</button>
+      <span v-if="showAutoFetch && autoFetchOn && autoFetchLabel" class="auto-fetch-status" role="status" :title="autoFetchLabel">{{ autoFetchLabel }}</span>
+      <button v-if="showAutoFetch" class="button small auto-fetch-button" :class="autoFetchOn ? 'secondary is-on' : 'ghost'" type="button" :aria-pressed="autoFetchOn" :disabled="autoFetchBusy" :title="autoFetchOn ? 'Выключить таймер: заказы больше не будут получаться сами' : 'Включить таймер: получать заказы и запускать проверку каждые 5 минут, когда прошлая партия закрыта'" @click="$emit('toggle-auto-fetch')">Таймер: {{ autoFetchOn ? "вкл" : "выкл" }}</button>
       <button class="button primary small" @click="$emit('new-check')">＋ Новая проверка</button>
       <button class="button ghost small theme-toggle" type="button" :aria-pressed="theme === 'dark'" :title="theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'" @click="toggleTheme">
         <svg v-if="theme === 'dark'" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><circle cx="10" cy="10" r="3.4" /><path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4" /></svg>

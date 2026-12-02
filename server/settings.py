@@ -416,6 +416,10 @@ class Settings:
     fetch_stable_seconds: float = 2.0
     # None — <log_dir>/order-fetch.log.
     fetch_log: Path | None = None
+    # Таймер «Получить заказ» (services/auto_fetch.py): интервал от начала цикла до начала
+    # следующего; выключатель убирает ручки таймера (404), поток не запускается.
+    auto_fetch_enabled: bool = True
+    auto_fetch_interval_seconds: float = 300.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -727,5 +731,9 @@ class Settings:
                 Path(os.environ["IMAGE_MAGIC_FETCH_LOG"].strip()).expanduser()
                 if os.environ.get("IMAGE_MAGIC_FETCH_LOG", "").strip()
                 else None
+            ),
+            auto_fetch_enabled=_env_bool("IMAGE_MAGIC_AUTO_FETCH_ENABLED", True),
+            auto_fetch_interval_seconds=_env_float(
+                "IMAGE_MAGIC_AUTO_FETCH_INTERVAL_SECONDS", 300.0, minimum=10.0, maximum=86400.0
             ),
         )

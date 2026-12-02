@@ -236,6 +236,20 @@ class RunCoordinatorTests(unittest.TestCase):
         self.assertIn("order.correction_confirmed", event_types)
         self.assertEqual(event_types[-1], "run.completed")
 
+    def test_has_unsettled_run_covers_waiting_confirmation_until_completed(self):
+        # Таймер «Получить заказ»: запуск, ждущий решения, освобождает воркер
+        # (_active_run_id = None), но партия ещё не закрыта.
+        self.assertFalse(self.coordinator.has_unsettled_run())
+        self.adapters["unsettled"] = FakeAdapter([make_order("waits", waiting=True)])
+        run_id = self.submit("unsettled")["id"]
+        self.coordinator.wait_for(run_id, {"waiting_confirmation"}, timeout=2)
+        self.assertIsNone(self.coordinator.active_run_id())
+        self.assertTrue(self.coordinator.has_unsettled_run())
+
+        self.coordinator.confirm_correction(run_id, "waits")
+        self.coordinator.wait_for(run_id, {"completed"}, timeout=2)
+        self.assertFalse(self.coordinator.has_unsettled_run())
+
     def test_run_completes_when_other_orders_were_handed_off_while_waiting(self):
         # Run b6cd1d94… (2026-11-25): orders were sent to print / returned while
         # one waited for a correction; after the confirmation the run stayed
