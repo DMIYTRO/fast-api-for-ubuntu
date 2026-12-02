@@ -51,7 +51,8 @@ def test_correct_size_with_1200_dpi_is_downsampled_regardless_of_policy(policy):
     assert check.downsampled_from_dpi == 1200.0
     assert check.errors == []
     assert check.passed
-    assert "разрешение 1200 DPI уменьшено до 300 DPI (выше 500 DPI)" in check.warnings
+    # Высокое разрешение — не замечание: заказ не желтеет (заказ 26297631, 30.11).
+    assert check.warnings == []
 
 
 def test_dpi_at_or_below_limit_is_kept_as_is():
@@ -173,7 +174,7 @@ def test_pdf_is_built_from_downsampled_file_and_source_is_untouched(tmp_path):
     orders = processor.inspect_orders()
     item = orders[0].files[0]
     assert item.needs_resample and item.downsampled_from_dpi == pytest.approx(1200.0, abs=1)
-    assert any("уменьшено до 300 DPI" in w for w in item.warnings)
+    assert not any("уменьшено до" in w for w in item.warnings)
 
     results = processor.create_pdfs(orders)
 
@@ -207,3 +208,13 @@ def test_oversize_low_dpi_file_builds_pdf_at_300_dpi(tmp_path):
         assert document[0].rect.width == pytest.approx(89 * 72 / 25.4, abs=0.6)
         assert document[0].rect.height == pytest.approx(89 * 72 / 25.4, abs=0.6)
     assert _page_image_pixels(results[0][1]) == (1051, 1051)  # 89 мм при 300 DPI
+
+
+def test_stored_downsample_warning_is_not_grouped_as_low_resolution():
+    """Старые проверки хранят уменьшение как замечание: это не «Низкое разрешение»."""
+    from services.issue_groups import normalize_local_message
+
+    assert normalize_local_message("разрешение 1160 DPI уменьшено до 300 DPI (выше 500 DPI)") == (
+        "dpi_downsampled", "Высокое разрешение уменьшено",
+    )
+    assert normalize_local_message("разрешение 150 DPI; по обеим осям требуется не меньше 250 DPI")[0] == "low_dpi"

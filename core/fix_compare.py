@@ -381,8 +381,10 @@ def _measure_trim_difference(layer_o: _Layer, layer_r: _Layer) -> float | None:
     Слои выровнены по центру TrimBox, поэтому одинаковая картинка внутри формата даёт
     0 %, сколько бы полей ни дорисовал callas снаружи. Отличие — любой канал RGB
     больше ``OVERLAY_COLOR_THRESHOLD`` (как подсветка наложения: ловит и смену цвета
-    при той же яркости). Край области сжимается на 1 px: граница страницы при
-    округлении координат может попасть в серый фон холста. ``None`` — общей области нет.
+    при той же яркости) и это отличие не пропадает при усреднении по окну 3×3 (так
+    сглаживание волосяных линий при другой фазе рендера не считается изменением).
+    Край области сжимается на 1 px: граница страницы при округлении координат может
+    попасть в серый фон холста. ``None`` — общей области нет.
     """
     width = layer_o.canvas_w
     x0 = max(layer_o.trim[0], layer_r.trim[0], layer_o.box[0], layer_r.box[0], 0) + 1
@@ -405,10 +407,40 @@ def _measure_trim_difference(layer_o: _Layer, layer_r: _Layer) -> float | None:
                     abs(rgb_o[i] - rgb_r[i]),
                     abs(rgb_o[i + 1] - rgb_r[i + 1]),
                     abs(rgb_o[i + 2] - rgb_r[i + 2]),
-                ) > OVERLAY_COLOR_THRESHOLD:
+                ) > OVERLAY_COLOR_THRESHOLD and (
+                    _smoothed_difference(rgb_o, rgb_r, i, width * 3) > OVERLAY_COLOR_THRESHOLD
+                ):
                     differing += 1
     area = (x1 - x0) * (y1 - y0)
     return float(min(100.0, 100.0 * differing / area))
+
+
+def _smoothed_difference(rgb_o: bytearray, rgb_r: bytearray, i: int, stride: int) -> int:
+    """Наибольшее по каналам отличие средних цветов окна 3×3 вокруг пикселя ``i``.
+
+    Слои кладутся на холст по округлённым смещениям, поэтому тонкие линии (сетка,
+    волосяные штрихи) получают другое сглаживание и по одному пикселю отличаются, хотя
+    макет не двигался (заказ 26306196: сетка блокнотов, масштаб 1.0, сдвиг 0, «внутри
+    формата изменилось 2.4 %»). Среднее по окну сохраняет «массу» такой линии при любой
+    фазе рендера, а убранный, добавленный или сдвинутый объект даёт отличие на порядок
+    выше порога.
+    """
+    size = len(rgb_o)
+    sums_o = [0, 0, 0]
+    sums_r = [0, 0, 0]
+    count = 0
+    for row in (-stride, 0, stride):
+        for column in (-3, 0, 3):
+            j = i + row + column
+            if j < 0 or j + 2 >= size:
+                continue
+            count += 1
+            for channel in range(3):
+                sums_o[channel] += rgb_o[j + channel]
+                sums_r[channel] += rgb_r[j + channel]
+    if not count:
+        return 255
+    return max(abs(sums_o[channel] - sums_r[channel]) for channel in range(3)) // count
 
 
 def _build_overlay(

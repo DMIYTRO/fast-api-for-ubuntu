@@ -41,7 +41,7 @@ from uuid import uuid4
 from config.callas_plans import CALLAS_PLANS, CallasPlan
 from core.fix_compare import FixCompareError, build_fix_comparison
 from services.callas.errors import CallasError
-from services.callas_bleed import BLEED_PLAN_KEY, bleed_only_verdict, profile_bleed_mm
+from services.callas_bleed import BLEED_PLAN_KEY, TRIM_METRIC_VERSION, bleed_only_verdict, profile_bleed_mm
 from services.pdf_routing import STATUS_FOLDERS
 
 logger = logging.getLogger(__name__)
@@ -549,6 +549,7 @@ class CallasFixService:
             summary["bleed_check"] = {
                 "format_mm": list(format_mm) if format_mm else None,
                 "bleed_mm": bleed,
+                "metric": TRIM_METRIC_VERSION,
             }
             if plan.warning:
                 summary["plan_warning"] = plan.warning

@@ -51,6 +51,7 @@ from .forced_print import (
 )
 from .overprint import has_blocking_overprint, overprint_block
 from .pdf_routing import completed_status, pdf_root_for, route_pdf
+from .print_summary import kit_incomplete_message, pdf_in_print, print_summary
 from .pdf_revision_validation import readable_pdf, validate_pdf_revision
 from .return_preview import (
     prepare_return_preview_name, selected_custom_return_preview,
@@ -78,6 +79,9 @@ class OrderActionCommand:
     design_cost: str = "0"
     conflict_strategy: str = "replace"
     confirm_failed_processing: bool = False
+    # Оператор подтвердил печать заказов неполного комплекта (файлов части заказов
+    # комплекта в Image Magic нет): Sborka всё равно отметит проведённым весь комплект.
+    confirm_incomplete_kit: bool = False
 
 
 #: Проверка завершена: заказ, оставшийся в ожидании коррекции, уже никто не подтвердит.
@@ -455,8 +459,11 @@ class OrderWorkflowService:
             status in {"passed", "warning"}
             and pitstop_ready(order)
             and order.get("pdf_kind") == "diagnostic"
-            and not blockers
             and needs_print_build(order)
+            and (
+                not blockers
+                or (command.confirm_failed_processing and print_mode(blockers) == "forced")
+            )
         ):
             return PRINT_BUILD
         return None
@@ -629,8 +636,8 @@ class OrderWorkflowService:
         )
         if assessment is None or not assessment.eligible:
             raise FileLifecycleError(
-                "Заказ нельзя собрать для печати: кроме низкого разрешения у него есть другие "
-                "ошибки. Исправьте макет и повторите проверку."
+                "Заказ нельзя собрать для печати: у него есть ошибки, при которых печать "
+                "запрещена (число сторон и страниц, нечитаемый файл). Исправьте макет и повторите проверку."
             )
         if self.forced_print_builder is None:
             raise FileLifecycleError(
@@ -672,7 +679,7 @@ class OrderWorkflowService:
             "required_dpi": assessment.required_dpi,
             "low_dpi_count": len(assessment.low_dpi_messages),
             "color_conversion": (build.color_conversion or {}).get("status"),
-            "low_dpi_errors": list(assessment.low_dpi_messages[:20]),
+            "low_dpi_errors": list(assessment.all_messages[:20]),
         }
         logger.warning(
             "order.forced_print_build.done run_id=%s order_id=%s revision=%s status=%s verdict=%s action=%s",
@@ -908,8 +915,19 @@ class OrderWorkflowService:
         """Отправить в печать или вернуть; заказы комплекта Sborka — как одна операция."""
         if self.kit_resolver is not None and action == "reject" and self.rework_sender is not None:
             return self._prepare_reject_with_kits(command)
-        if self.kit_resolver is not None and action == "print":
-            return self._prepare_print_with_kits(command)
+        if action == "print":
+            result = (
+                self._prepare_print_with_kits(command)
+                if self.kit_resolver is not None
+                else self._prepare(command, action)
+            )
+            result["print_summary"] = print_summary(command.order_ids, result["items"])
+            if result["print_summary"]["missing"]:
+                logger.error(
+                    "order.print_summary_missing run_id=%s missing=%s",
+                    command.run_id, ",".join(result["print_summary"]["missing"]),
+                )
+            return result
         return self._prepare(command, action)
 
     @contextmanager
@@ -934,9 +952,17 @@ class OrderWorkflowService:
         return str(order.get("aggregate_id") or order.get("order_id") or order.get("id"))
 
     def _prepare_print_with_kits(self, command: OrderActionCommand) -> dict[str, list[dict[str, Any]]]:
-        """Заказ комплекта, главный заказ которого уже возвращён, в печать не уходит."""
+        """Заказ комплекта, главный заказ которого уже возвращён, в печать не уходит.
+
+        Неполный комплект (части заказов в Image Magic нет: файл не дошёл до входной
+        папки) — только с подтверждением оператора: печать главного заказа Sborka
+        засчитывает всему комплекту («7 статус замовлення №26297802 змінений», 30.11),
+        а PDF недостающих заказов в Print не появятся (комплект 26297802: 4 из 7).
+        """
         allowed: list[str] = []
         blocked: list[dict[str, Any]] = []
+        missing_by_kit: dict[tuple[str, str], list[str]] = {}
+        notes: dict[str, dict[str, Any]] = {}
         for order_ref in command.order_ids:
             run, order, kit = self._kit_of(order_ref, command.run_id, live=False)
             if kit is None:
@@ -956,12 +982,57 @@ class OrderWorkflowService:
                         "на доработку; в печать не отправлен."
                     ),
                 })
-            else:
-                allowed.append(order_ref)
+                continue
+            key = (str(run.get("id") or ""), str(kit["main_id"]))
+            if key not in missing_by_kit:
+                missing_by_kit[key] = self._kit_missing_members(run, kit)
+            missing = missing_by_kit[key]
+            if missing:
+                info = {
+                    "main_id": str(kit["main_id"]),
+                    "size": int(kit.get("size") or len(kit.get("member_ids") or [])),
+                    "missing_ids": missing,
+                }
+                if not command.confirm_incomplete_kit:
+                    blocked.append({
+                        "order_id": str(order.get("order_id")),
+                        "status": "rejected",
+                        "code": "kit_incomplete",
+                        "message": kit_incomplete_message(info),
+                        "kit_incomplete": info,
+                    })
+                    continue
+                notes[str(order.get("order_id"))] = {"kit_incomplete": {**info, "confirmed": True}}
+                logger.warning(
+                    "order.kit_incomplete_print_confirmed run_id=%s order_id=%s main_id=%s missing=%s",
+                    key[0], order.get("order_id"), kit["main_id"], ",".join(missing),
+                )
+            allowed.append(order_ref)
         items = list(blocked)
         if allowed:
-            items = self._prepare(replace(command, order_ids=tuple(allowed)), "print")["items"] + items
+            items = self._prepare(
+                replace(command, order_ids=tuple(allowed)), "print", print_notes=notes
+            )["items"] + items
         return {"items": items}
+
+    def _kit_missing_members(self, run: Mapping[str, Any], kit: Mapping[str, Any]) -> list[str]:
+        """Заказы комплекта, которых нет в этой проверке и которые ещё не уходили в печать.
+
+        Порядок — как в комплекте. Заказ, уже отправленный в печать в другой проверке
+        (комплект шёл по частям), недостающим не считается.
+        """
+        present = {str(item.get("order_id")) for item in run_orders(run)}
+        absent = [str(member) for member in kit.get("member_ids") or [] if str(member) not in present]
+        if not absent:
+            return []
+        with self.session_factory() as session:
+            printed = set(session.scalars(
+                select(OrderResult.order_id).where(
+                    OrderResult.order_id.in_(absent),
+                    OrderResult.status == "accepted_for_print",
+                )
+            ))
+        return [member for member in absent if member not in printed]
 
     def _prepare_reject_with_kits(self, command: OrderActionCommand) -> dict[str, list[dict[str, Any]]]:
         """Возврат: комплект — через главный заказ в Sborka, остальные — только локально.
@@ -1155,6 +1226,7 @@ class OrderWorkflowService:
         action: str,
         kit_local: Mapping[str, str] | None = None,
         kit_send_as: Mapping[str, str] | None = None,
+        print_notes: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """``kit_local`` — заказы комплекта, возвращаемые без запроса в Sborka:
         {номер заказа: главный заказ, уже возвращённый в Sborka}. ``kit_send_as`` —
@@ -1162,6 +1234,8 @@ class OrderWorkflowService:
         (главного нет в проверке), превью и комментарий — этого заказа."""
         kit_local = kit_local or {}
         kit_send_as = kit_send_as or {}
+        # {номер заказа: доп. поля ответа и истории действия} (подтверждённый неполный комплект).
+        print_notes = print_notes or {}
         # (позиция заказа в запросе, итог): заказы печати обходятся не по порядку запроса
         # (``_print_loop_order``), а ответ остаётся в порядке запроса.
         results: list[tuple[int, dict[str, Any]]] = []
@@ -1367,10 +1441,22 @@ class OrderWorkflowService:
                     and order_status in {"passed", "warning"}
                     and order.get("pdf_kind") == "diagnostic"
                 ):
+                    yellow_blockers = print_blockers(order, fix_state)
                     hard_blockers = [
-                        item for item in print_blockers(order, fix_state)
-                        if item["kind"] != "approval"
+                        item for item in yellow_blockers if item["kind"] not in {"approval", "confirm"}
                     ]
+                    confirm_blockers = [item for item in yellow_blockers if item["kind"] == "confirm"]
+                    if not hard_blockers and confirm_blockers and not command.confirm_failed_processing:
+                        add_result(
+                            {
+                                "order_id": order_id,
+                                "status": "rejected",
+                                "code": "forced_print_confirmation",
+                                "message": " ".join(item["message"] for item in confirm_blockers),
+                                "blockers": confirm_blockers,
+                            }
+                        )
+                        continue
                     if hard_blockers:
                         add_result(
                             {
@@ -1762,6 +1848,9 @@ class OrderWorkflowService:
                         )
                         add_result(item)
                         continue
+                    # PDF проверен в Print сразу после переноса: дальше по цепочке его
+                    # забирают через минуты, проверка в конце длинного запроса соврала бы.
+                    print_verified = action == "print" and pdf_in_print(transition.pdf_path)
                     try:
                         upload_paths: list[Path] = []
                         self.coordinator.apply_file_transition(
@@ -1832,6 +1921,14 @@ class OrderWorkflowService:
                                 else {}
                             )
                             stored_response = {**base, build_key: forced_build_info}
+                        note = dict(print_notes.get(order_id) or {})
+                        if note:
+                            base = (
+                                stored_response if isinstance(stored_response, dict)
+                                else {"prepress": stored_response} if stored_response is not None
+                                else {}
+                            )
+                            stored_response = {**base, **note}
                         if stored_response is not None:
                             action_record.cms_response_json = json.dumps(
                                 stored_response, ensure_ascii=False
@@ -1851,6 +1948,15 @@ class OrderWorkflowService:
                             {
                                 "order_id": order_id,
                                 "status": "prepared",
+                                **(
+                                    {
+                                        "print_pdf": transition.pdf_path,
+                                        "print_verified": print_verified,
+                                    }
+                                    if action == "print"
+                                    else {}
+                                ),
+                                **note,
                                 **({"prepress": prepress_result} if prepress_result else {}),
                                 **(
                                     {build_key: forced_build_info}

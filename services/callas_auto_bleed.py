@@ -58,6 +58,7 @@ from .callas_fix import (
     CallasFixService,
     source_signature_matches,
 )
+from .callas_bleed import TRIM_METRIC_VERSION
 from .callas_source_fix import SIZE_PLAN_KEY, mark_applied
 
 if TYPE_CHECKING:  # processing.batch_processor импортирует services лениво
@@ -171,6 +172,8 @@ def _bleed_check_matches(state: Mapping[str, Any], fmt: tuple[float, float], ble
     summary = state.get("summary") or {}
     check = summary.get("bleed_check") if isinstance(summary, Mapping) else None
     if not isinstance(check, Mapping):
+        return False
+    if check.get("metric") != TRIM_METRIC_VERSION:
         return False
     stored_format = check.get("format_mm")
     stored_bleed = check.get("bleed_mm")

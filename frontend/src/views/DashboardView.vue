@@ -16,10 +16,14 @@ import RunOrderCard from "../components/RunOrderCard.vue";
 import KitCard from "../components/KitCard.vue";
 import ActionBar from "../components/ActionBar.vue";
 import { actionToast } from "../components/actionResult.js";
+import { printSummaryView } from "../stores/printSummary.js";
 import { isFetchRunning, summarizeFetch } from "../services/orderFetch.js";
 
 const auth = useAuthStore(); const checks = useChecksStore(); const kits = useKitsStore(); const orderFetch = useOrderFetchStore(); const router = useRouter();
 const actionBusy = ref(false); const toast = ref("");
+// Итог «В печать» с проблемой (не все отправленные PDF в Print, часть не отправлена):
+// не исчезает сам, пока оператор его не закроет.
+const printNotice = ref(null);
 const showBackToTop = ref(false);
 const checkPanel = ref(null);
 const actionBar = ref(null);
@@ -74,13 +78,18 @@ watch([fetchJobToCheck, () => orderFetch.snapshot, () => checks.loading], async 
   }
 });
 async function logout() { await auth.logout(); router.replace("/login"); }
-async function act(action, comment, confirmFailed = false) {
+async function act(action, comment, confirmFailed = false, options = {}) {
   actionBusy.value = true;
   // Сборка итогового PDF и PitStop идут в этом же запросе: показываем, что работа идёт.
   if (action === "print" && confirmFailed && checks.printNeedsBuild) toast.value = "Собираем итоговый PDF и проверяем его в PitStop…";
   try {
-    const result = await checks.act(action, comment, "replace", confirmFailed);
-    toast.value = actionToast(result, action);
+    const result = await checks.act(action, comment, "replace", confirmFailed, options);
+    const summary = action === "print" ? printSummaryView(checks.lastPrintSummary) : null;
+    if (summary?.tone === "error") printNotice.value = summary;
+    else if (summary && action === "print") printNotice.value = null;
+    toast.value = checks.kitIncompletePrompt
+      ? "Комплект неполный: подтвердите отправку или отмените."
+      : summary?.text || actionToast(result, action);
   }
   catch (error) { toast.value = error.message; }
   finally { actionBusy.value = false; window.setTimeout(() => toast.value = "", 5000); }
@@ -99,6 +108,13 @@ async function resolveConflict(strategy) {
     actionBusy.value = false;
     window.setTimeout(() => toast.value = "", 5000);
   }
+}
+// «Отправить без недостающих»: те же заказы ещё раз, с подтверждением неполного комплекта.
+async function confirmIncompleteKit() {
+  const prompt = checks.kitIncompletePrompt;
+  if (!prompt) return;
+  checks.kitIncompletePrompt = null;
+  await act("print", "", prompt.confirmFailed, { orders: prompt.orders, confirmIncompleteKit: true });
 }
 function expired() { auth.authenticated = false; router.replace("/login"); }
 function updateBackToTop() { showBackToTop.value = window.scrollY > 600; }
@@ -166,6 +182,24 @@ onBeforeUnmount(() => {
         <button class="button primary" :disabled="actionBusy" @click="resolveConflict('rename')">Сохранить под новым именем</button>
       </div>
     </section>
+  </div>
+  <div v-if="checks.kitIncompletePrompt" class="confirm-backdrop">
+    <section class="confirm-card" role="dialog" aria-modal="true">
+      <h3>Неполный комплект</h3>
+      <div v-for="kit in checks.kitIncompletePrompt.kits" :key="kit.main_id" class="kit-return-warning" role="alert">
+        <strong>Комплект {{ kit.main_id }}: есть {{ kit.present }} из {{ kit.size }} заказов</strong>
+        <span>Нет файлов заказов: {{ kit.missing_ids.join(", ") }}.</span>
+      </div>
+      <p>При печати главного заказа Sborka отметит проведённым весь комплект, а PDF недостающих заказов в папку Print не попадут. Лучше найти их файлы, положить во входную папку и проверить вместе с комплектом.</p>
+      <div>
+        <button class="button secondary" :disabled="actionBusy" @click="checks.kitIncompletePrompt = null">Отмена</button>
+        <button class="button danger" :disabled="actionBusy" @click="confirmIncompleteKit">Отправить без недостающих</button>
+      </div>
+    </section>
+  </div>
+  <div v-if="printNotice" class="print-notice" role="alert">
+    <span>{{ printNotice.text }}</span>
+    <button type="button" class="button secondary" @click="printNotice = null">Закрыть</button>
   </div>
   <button v-if="showBackToTop" type="button" class="back-to-top" title="В начало страницы" aria-label="В начало страницы" @click="backToTop">↑</button>
   <div v-if="toast" class="toast">{{ toast }}</div>

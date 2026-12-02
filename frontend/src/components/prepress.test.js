@@ -4,7 +4,7 @@ import OrderCard from "./OrderCard.vue";
 import CallasFixControl from "./CallasFixControl.vue";
 import FixComparison from "./FixComparison.vue";
 import { api } from "../services/api.js";
-import { ALL_FIXES, DOWNSAMPLED_AT_BUILD_NOTE, NOT_DETECTED_NOTE, RASTER_AT_MOST_300_NOTE, availableFixes, disabledFixes, isOverprintGroup, overprintNotices, visiblePrepressNotices, blackFixAvailable, callasSourceFixTitle, fontLabel, iccOff, inkCoverageGroup, prepressDisplay, prepressNotices, recommendedFixes, sizeFixBadge } from "./prepress.js";
+import { ALL_FIXES, DOWNSAMPLED_AT_BUILD_NOTE, NOT_DETECTED_NOTE, RASTER_AT_MOST_300_NOTE, availableFixes, disabledFixes, isOverprintGroup, overprintNotices, visiblePrepressNotices, blackFixAvailable, callasSourceFixTitle, fontLabel, iccOff, inkCoverageGroup, prepressDisplay, prepressNotices, recommendedFixes, sizeFixBadge, dpiDownsampleBadge } from "./prepress.js";
 
 const mounted = [];
 function mountComponent(component, props) {
@@ -478,5 +478,22 @@ describe("disabledFixes", () => {
     expect(disabledFixes({ prepress: ppi(0), files: [{ filename: "a.tif", dpi_x: 400, dpi_y: 400 }] })).toEqual({});
     expect(disabledFixes({ prepress: ppi(2), files: [{ filename: "a.tif", downsampled_from_dpi: 900 }] })).toEqual({});
     expect(disabledFixes({ files: [{ filename: "a.tif", downsampled_from_dpi: 900 }] })).toEqual({});
+  });
+});
+
+describe("dpiDownsampleBadge", () => {
+  it("shows the automatic DPI reduction that no longer makes the order yellow (26297631)", () => {
+    const action = { kind: "dpi_downsample", from_dpi: 1160, target_dpi: 300 };
+    const badge = dpiDownsampleBadge({ files: [
+      { name: "x-face.tiff", downsampled_from_dpi: 1160, processing_actions: [action] },
+      { name: "x-back.tiff", downsampled_from_dpi: 1159.4, processing_actions: [{ ...action, from_dpi: 1159.4 }] },
+    ] });
+    expect(badge.label).toBe("DPI ↓300");
+    expect(badge.title).toContain("x-face.tiff: 1160 → 300 DPI");
+    expect(badge.title).toContain("x-back.tiff: 1159 → 300 DPI");
+  });
+
+  it("is absent when nothing was reduced", () => {
+    expect(dpiDownsampleBadge({ files: [{ name: "a.tiff", dpi_x: 300 }] })).toBeNull();
   });
 });

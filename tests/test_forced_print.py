@@ -24,21 +24,26 @@ PDF_LOW = "PDF страница 1: effective DPI 199.8; требуется не 
 PDF_LOWER = "PDF страница 1: effective DPI 197.0; требуется не менее 250"
 RASTER_LOW = "разрешение 180.0x181.0 DPI; по обеим осям требуется не меньше 250 DPI"
 
-# Каждая из этих ошибок блокирует печать даже рядом с низким разрешением.
+# Каждая из этих ошибок блокирует печать даже рядом с низким разрешением:
+# число сторон и страниц, нечитаемый файл, всё неизвестное.
 BLOCKING = {
     "page_rule": "двухстраничный PDF недопустим для односторонней печати",
     "too_many_pages": "в заказе 3 страницы, а для цветности 4-4 допускается 2",
-    "size_mismatch": "размер 150.0x150.0 мм; ожидается 164.0x164.0 мм: после коррекции эффективное разрешение 180 DPI ниже 250 DPI",
-    "pdf_size": "PDF: размер 150.0x150.0 мм; ожидается 164.0x164.0 мм: обрезка слишком большая",
-    "pdf_page_size": "PDF страница 1 имеет размер 150.0x150.0 мм; ожидается 164.0x164.0 мм",
-    "correction_rejected": "пользователь отказался от предложенной коррекции размера",
     "unreadable": "не удалось прочитать файл: повреждён",
     "tiff_alpha": "TIFF содержит альфа-канал",
     "tiff_layers": "TIFF содержит несведённые слои, но ImageMagick не смог их прочитать",
     "missing_face": "не найден обязательный файл face",
     "missing_back": "для двусторонней печати не найден файл back",
-    "unknown_dpi": "разрешение не определено DPI; по обеим осям требуется не меньше 250 DPI",
     "other": "что-то совсем другое",
+}
+# Эти ошибки оператор принимает под свою ответственность: окно подтверждения, сборка как есть.
+SOFT = {
+    "size_mismatch": "размер 150.0x150.0 мм; ожидается 164.0x164.0 мм: после коррекции эффективное разрешение 180 DPI ниже 250 DPI",
+    "pdf_size": "PDF: размер 150.0x150.0 мм; ожидается 164.0x164.0 мм: обрезка слишком большая",
+    "pdf_page_size": "PDF страница 1 имеет размер 150.0x150.0 мм; ожидается 164.0x164.0 мм",
+    "correction_rejected": "пользователь отказался от предложенной коррекции размера",
+    "unknown_dpi": "разрешение не определено DPI; по обеим осям требуется не меньше 250 DPI",
+    "colorspace": "цветовая модель Lab не входит в профиль digital",
 }
 
 
@@ -67,6 +72,13 @@ def test_any_other_local_error_blocks(name):
     assessment = assess_local_errors([PDF_LOW, BLOCKING[name]])
     assert not assessment.eligible
     assert assessment.blocking_codes
+
+
+@pytest.mark.parametrize("name", sorted(SOFT))
+def test_size_colour_and_correction_errors_are_accepted_under_operator_responsibility(name):
+    assessment = assess_local_errors([PDF_LOW, SOFT[name]])
+    assert assessment.eligible, name
+    assert not assessment.blocking_codes
 
 
 def test_no_errors_or_processing_failures_are_not_eligible_but_preview_errors_are_ignored():
@@ -130,13 +142,20 @@ def test_yellow_diagnostic_order_builds_on_print_or_is_blocked(tmp_path):
     # Красный заказ — путь forced_print_build, а не print_build.
     assert not needs_print_build(diagnostic_order(tmp_path))
     # Любая другая локальная ошибка: диагностический PDF не печатается — блокер no_final_pdf.
-    for name in ("pdf_size", "missing_back", "unreadable", "other"):
+    for name in ("missing_back", "unreadable", "other"):
         order = diagnostic_order(tmp_path, status="warning")
         order["files"][0]["errors"].append(BLOCKING[name])
         blockers = print_blockers(order)
         assert [(item["kind"], item["code"]) for item in blockers] == [("file", "no_final_pdf")], name
         assert "диагностический PDF" in blockers[0]["message"]
         assert print_mode(blockers) == "blocked" and not needs_print_build(order)
+    # Ошибки размера и т. п. принимаются, но жёлтый заказ собирается только по подтверждению.
+    sized = diagnostic_order(tmp_path, status="warning")
+    sized["files"][0]["errors"].append(SOFT["pdf_size"])
+    blockers = print_blockers(sized)
+    assert [(item["kind"], item["code"]) for item in blockers] == [("confirm", "forced_print_build")]
+    assert "обрезка слишком большая" in blockers[0]["message"] and "как есть" in blockers[0]["message"]
+    assert print_mode(blockers) == "forced" and needs_print_build(sized)
     no_errors = diagnostic_order(tmp_path, status="warning")
     no_errors["files"][0]["errors"] = []
     assert print_mode(print_blockers(no_errors)) == "blocked"
@@ -201,7 +220,7 @@ def test_adapter_refuses_page_rule_violation_and_missing_sources(tmp_path):
     dto = order_check_to_dto(order)
     # Даже если бы DTO выглядел подходящим, свежий осмотр видит нарушение правила страниц.
     dto["errors"], dto["files"][0]["errors"] = [], [PDF_LOW]
-    with pytest.raises(ForcedPrintBuildError, match="другие ошибки"):
+    with pytest.raises(ForcedPrintBuildError, match="запрещена"):
         checker.build_forced_print_pdf(dto, tmp_path / "build")
     dto["files"][0]["path"] = str(tmp_path / "gone.pdf")
     with pytest.raises(ForcedPrintBuildError, match="не найден исходный файл"):
@@ -228,3 +247,21 @@ def test_journal_shows_forced_build_decision_and_revision_origin():
     assert "forced_print" not in entries
     assert entries["pdf_revision"]["data"]["created_by_action"] == "forced_print_build"
     assert entries["action:print"]["data"]["forced_print_build"]["pdf_revision"] == 2
+
+
+PDF_SIZE_LOW = "PDF: размер 301.7x214.7 мм; ожидается 301.0x214.0 мм: после коррекции эффективное разрешение 200 DPI ниже 250 DPI"
+
+
+
+def test_size_rejected_only_for_low_dpi_counts_as_low_dpi():
+    # Заказ 26306361: 0,7 мм отклонения, коррекцию отвергли из-за 200 DPI.
+    assessment = assess_local_errors([PDF_LOW, PDF_SIZE_LOW])
+    assert assessment.eligible and not assessment.blocking_codes
+    assert (assessment.min_dpi, assessment.required_dpi) == (199.8, 250.0)
+    # Сообщение о размере показывается оператору целиком, а не прячется за «низким разрешением».
+    assert assessment.other_messages == (PDF_SIZE_LOW,)
+    assert assess_local_errors([BLOCKING["page_rule"], PDF_SIZE_LOW]).blocking_codes == ("two_page_pdf_one_sided",)
+    # Ошибка размера без низкого разрешения — не «одно лишь низкое разрешение»:
+    assessment = assess_local_errors([SOFT["pdf_size"]])
+    assert assessment.eligible and not assessment.only_low_dpi
+    assert assessment.min_dpi is None

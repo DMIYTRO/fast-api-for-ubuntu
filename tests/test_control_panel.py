@@ -494,8 +494,17 @@ class ControlPanelTests(unittest.TestCase):
             json={"run_id": run_id, "order_ids": ["1001"]},
         )
         self.assertEqual(
-            prepared.json()["items"], [{"order_id": "1001", "status": "prepared"}]
+            prepared.json()["items"],
+            [{
+                "order_id": "1001",
+                "status": "prepared",
+                "print_pdf": str(self.root / "PDF" / "Print" / "sample.pdf"),
+                "print_verified": True,
+            }],
         )
+        summary = prepared.json()["print_summary"]
+        self.assertEqual((summary["requested"], summary["sent"], summary["in_print"]), (1, 1, 1))
+        self.assertEqual(summary["missing"], [])
         refreshed = self.client.get(
             f"/api/checks/{run_id}/orders"
         ).json()["items"][0]

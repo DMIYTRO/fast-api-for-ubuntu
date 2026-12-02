@@ -48,6 +48,9 @@ describe("normalizeIssueMessage", () => {
   it("maps known templates to codes and collapses digits otherwise", () => {
     expect(normalizeIssueMessage("PDF страница 2: effective DPI 120.0; требуется не менее 300").code).toBe("pdf_low_dpi");
     expect(normalizeIssueMessage("TIFF содержит альфа-канал; перед отправкой удалите прозрачность").code).toBe("tiff_alpha");
+    // Уменьшение высокого DPI (старые проверки) — не «Низкое разрешение» (заказ 26297631).
+    expect(normalizeIssueMessage("разрешение 1160 DPI уменьшено до 300 DPI (выше 500 DPI)").code).toBe("dpi_downsampled");
+    expect(normalizeIssueMessage("разрешение 150 DPI; по обеим осям требуется не меньше 250 DPI").code).toBe("low_dpi");
     expect(normalizeIssueMessage("Что-то 12 раз по 3.5 мм")).toEqual({ code: "Что-то # раз по # мм", label: "Что-то 12 раз по 3.5 мм" });
   });
 });

@@ -323,5 +323,53 @@ class ForcedPrintWorkflowTests(unittest.TestCase):
         self.assertEqual(self.sent[-1], "26252239")
 
 
+class ForcedPrintPdfResizeTests(ForcedPrintWorkflowTests):
+    """Как на проде: включена коррекция размера PDF (QuickFix), её отказ из-за DPI — ошибка «размер…»."""
+
+    def processor_kwargs(self) -> dict:
+        from tests.test_pdf_resize import _fake_resizer
+        return {"pdf_resizer": _fake_resizer([])}
+
+    def test_low_dpi_with_small_size_deviation_is_built_as_is_and_printed(self):
+        # Заказ 26306361: страница на 0,7 мм больше формата, коррекцию отвергли из-за 200 DPI.
+        # Раньше «размер…» считалось другой ошибкой и печать блокировалась; теперь — окно
+        # подтверждения, а PDF собирается без масштабирования.
+        self.pitstop.fail_diagnostic = True
+        make_pdf(self.root / LOW, dpi=200, size_mm=164.7)
+        run_id = self.make_run()
+        order = self.orders(run_id)["26252239"]
+        self.assertEqual((order["status"], order["pdf_kind"]), ("error", "diagnostic"))
+        self.assertEqual(
+            [(item["kind"], item["code"]) for item in order["print_blockers"]],
+            [("confirm", "forced_print_build")],
+        )
+        item = self.print_orders(run_id, "26252239")["26252239"]
+        self.assertEqual(item["status"], "prepared", item)
+        self.assertEqual(item["forced_print_build"]["created_by_action"], "forced_print_build")
+
+
+    def test_wrong_size_order_is_printed_as_is_after_confirmation_but_sides_block(self):
+        # Размер на 44 мм меньше формата (коррекция отвергнута): окно подтверждения с текстом
+        # ошибки, PDF собирается как есть. Нарушение числа страниц по-прежнему блокирует.
+        self.pitstop.fail_diagnostic = True
+        make_pdf(self.root / LOW, dpi=300, size_mm=120.0)
+        make_pdf(self.root / TWO_PAGE, dpi=300, pages=2)
+        make_pdf(self.root / GOOD_A, dpi=None)
+        run_id = self.make_run()
+        orders = self.orders(run_id)
+        sized = orders["26252239"]
+        self.assertEqual(
+            [(item["kind"], item["code"]) for item in sized["print_blockers"]],
+            [("confirm", "forced_print_build")],
+        )
+        self.assertIn("размер", sized["print_blockers"][0]["message"])
+        self.assertIn("как есть", sized["print_blockers"][0]["message"])
+        item = self.print_orders(run_id, "26252239")["26252239"]
+        self.assertEqual(item["status"], "prepared", item)
+
+        page_rule = orders["26252242"]
+        self.assertEqual(page_rule["print_mode"], "blocked", page_rule["print_blockers"])
+
+
 if __name__ == "__main__":
     unittest.main()

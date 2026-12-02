@@ -126,8 +126,46 @@ class FileLifecycle:
             (pdf, self.print_pdf_dir / pdf.name),
             *( (preview, self.processed_preview_dir / preview.name) for preview in previews ),
         ]
+        pdf_size = pdf.stat().st_size
         completed = self._move_all(moves, conflict_strategy=conflict_strategy)
-        return self._transition_from_moves(order, completed)
+        transition = self._transition_from_moves(order, completed)
+        self._verify_in_print(transition, pdf_size)
+        return transition
+
+    def _verify_in_print(self, transition: FileTransition, expected_size: int) -> None:
+        """PDF заказа, принятого в печать, обязан лежать в ``PDF/Print`` целиком.
+
+        Иначе перенос откатывается: заказ не должен числиться отправленным в печать
+        (и уходить в Sborka), если его PDF в Print нет.
+        """
+        problem = None
+        if not transition.pdf_path:
+            problem = "перенос не вернул путь PDF"
+        else:
+            target = Path(transition.pdf_path)
+            if target.resolve().parent != self.print_pdf_dir.resolve():
+                problem = f"PDF перенесён не в PDF/{PRINT_FOLDER}: {target}"
+            else:
+                try:
+                    size = target.stat().st_size
+                except OSError as exc:
+                    problem = f"PDF не найден после переноса ({exc})"
+                else:
+                    if size != expected_size:
+                        problem = f"размер PDF после переноса {size} байт вместо {expected_size}"
+        if problem is None:
+            return
+        logger.error(
+            "file_lifecycle.print_pdf_missing pdf=%s problem=%s", transition.pdf_path, problem
+        )
+        try:
+            self.rollback(transition)
+        except FileLifecycleError:
+            logger.exception("file_lifecycle.print_pdf_rollback_failed pdf=%s", transition.pdf_path)
+        raise FileLifecycleError(
+            f"PDF заказа не появился в папке PDF/{PRINT_FOLDER}: {problem}. "
+            "Заказ не отправлен в печать — повторите «В печать»."
+        )
 
     def return_for_rework(
         self, order: dict[str, Any], *, conflict_strategy: str = "fail"

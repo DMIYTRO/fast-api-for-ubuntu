@@ -1159,7 +1159,10 @@ class BatchProcessor:
         """Уменьшить растр с верным размером, но разрешением выше ``profile.max_dpi``.
 
         Это не обрезка: цель — тот же размер в мм при целевом DPI профиля, поэтому
-        политика коррекции размера не применяется.
+        политика коррекции размера не применяется. И не замечание: высокое разрешение —
+        не дефект макета, заказ от него не желтеет (заказ 26297631, 30.11: 1160 DPI
+        показывался жёлтым под «Низкое разрешение»). Уменьшение видно в параметрах файла
+        («Уменьшено с N DPI», ``downsampled_from_dpi``) и в журнале (``auto:dpi_downsample``).
         """
         if not self.profile.downsample_high_dpi or plan.decision != ResampleDecision.ACCEPT:
             return
@@ -1171,10 +1174,6 @@ class BatchProcessor:
         check.needs_resample = True
         check.resample_target_mm = plan.target_mm
         check.downsampled_from_dpi = source_dpi
-        check.warnings.append(
-            f"разрешение {source_dpi:.0f} DPI уменьшено до "
-            f"{self.profile.target_dpi:.0f} DPI (выше {self.profile.max_dpi:.0f} DPI)"
-        )
 
     def _dimensions_match(self, actual: tuple[float, float], expected: tuple[float, float]) -> bool:
         return all(abs(a - e) <= self.tolerance_mm for a, e in zip(actual, expected))

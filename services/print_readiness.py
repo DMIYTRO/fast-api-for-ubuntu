@@ -4,13 +4,15 @@
 можно отправить только с явным подтверждением оператора и только если у него есть готовый
 итоговый PDF текущей ревизии с завершённой проверкой PitStop.
 
-Исключение — красный заказ с диагностическим PDF, все локальные ошибки которого — низкое
-разрешение (``services/forced_print.py``): блокер ``forced_print_build`` вида CONFIRM, при
-подтверждении итоговый PDF собирается и проверяется PitStop прямо при печати.
+Красный заказ с диагностическим PDF печатается по подтверждению, если у него нет ошибок,
+запрещающих печать (число сторон и страниц, нечитаемый файл — ``services/forced_print.py``):
+блокер ``forced_print_build`` вида CONFIRM с перечнем ошибок, при подтверждении итоговый PDF
+собирается и проверяется PitStop прямо при печати.
 
 Диагностический PDF не печатается и у жёлтого заказа: если его локальные ошибки — одно лишь
 низкое разрешение, блокеров нет, но при печати итоговый PDF собирается тем же путём
-(``needs_print_build``, ``PRINT_BUILD``); иначе блокер ``no_final_pdf``.
+(``needs_print_build``, ``PRINT_BUILD``); при других принимаемых ошибках — тот же блокер
+CONFIRM; при запрещающих — ``no_final_pdf``.
 """
 from __future__ import annotations
 
@@ -81,6 +83,10 @@ def print_blockers(order: dict[str, Any], fix_state: dict[str, Any] | None = Non
     builds_on_print = forced_build is not None or (print_build is not None and print_build.eligible)
     if print_build is not None and not print_build.eligible:
         add(FILE, "no_final_pdf", diagnostic_blocked_message(print_build))
+    elif print_build is not None and not print_build.only_low_dpi:
+        # Жёлтый заказ с диагностическим PDF и ошибками размера, цвета и т. п.: сборка
+        # при печати только по подтверждению оператора.
+        add(CONFIRM, FORCED_PRINT_BUILD, forced_build_message(order, print_build))
     if pdf_path and not Path(str(pdf_path)).is_file():
         add(FILE, "pdf_missing", f"Файл PDF не найден: {pdf_path}. Запустите проверку или исправление заново.")
     if status == "error":

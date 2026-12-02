@@ -137,7 +137,9 @@ class Coordinator:
             self.run["orders"][aggregate_id] = dict(previous)
 
 
-class KitReturnTests(unittest.TestCase):
+class _KitRunFixture:
+    """Проверка run-1: комплект MAIN+SECOND+THIRD и обычный PLAIN (без тестов)."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.database = Database(f"sqlite:///{Path(self.tmp.name) / 'state.sqlite3'}")
@@ -196,6 +198,9 @@ class KitReturnTests(unittest.TestCase):
     def _status(self, order_id):
         return self.run["orders"][order_id]["status"]
 
+
+
+class KitReturnTests(_KitRunFixture, unittest.TestCase):
     def test_main_return_sends_only_main_and_returns_whole_kit_locally(self):
         items = self._reject(self._service(), MAIN)
 
@@ -460,3 +465,98 @@ def test_resolver_looks_up_orders_that_appear_later_in_a_running_check():
     assert resolver.for_run(run)[SECOND]["main_id"] == MAIN
     assert calls == [[SECOND], [MAIN], [THIRD], [MAIN]]
 
+
+
+class _PrintLifecycle(Lifecycle):
+    """Настоящий итог переноса: PDF заказа в ``<вход>/PDF/Print``."""
+
+    root: Path | None = None
+
+    def accept_for_print(self, order, **_kwargs):
+        super().accept_for_print(order)
+        target = type(self).root / "PDF" / "Print" / f"{order['order_id']}.pdf"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"%PDF")
+        return FileTransition({}, str(target), [])
+
+
+class IncompleteKitPrintTests(_KitRunFixture, unittest.TestCase):
+    """Комплект 26297802 (30.11): в проверке 4 из 7, «В печать» главного — Sborka отметила
+    проведёнными все 7, а PDF трёх заказов в Print так и не появились."""
+
+    def setUp(self):
+        super().setUp()
+        kits = kits_from_order_info(ORDER_INFO)
+        for order in self.run["orders"].values():
+            if order["order_id"] in kits:
+                order["kit"] = kits[order["order_id"]]
+        # Файл третьего заказа комплекта до Image Magic не дошёл.
+        del self.run["orders"][THIRD]
+        _PrintLifecycle.root = Path(self.tmp.name)
+
+    def _print_service(self):
+        def finder(order_ref, _run_id):
+            return self.run, self.run["orders"][order_ref]
+
+        return OrderWorkflowService(
+            Coordinator(self.run),
+            self.database.session_factory,
+            finder,
+            lifecycle_factory=_PrintLifecycle,
+            kit_resolver=KitResolver(lambda ids: self.orderinfo_calls.append(list(ids)) or ORDER_INFO),
+        )
+
+    def _print(self, *ids, **flags):
+        return self._print_service().prepare(
+            OrderActionCommand(tuple(ids), run_id="run-1", **flags), "print"
+        )
+
+    def test_incomplete_kit_needs_confirmation(self):
+        result = self._print(MAIN, SECOND, PLAIN)
+
+        by_id = {item["order_id"]: item for item in result["items"]}
+        for order_id in (MAIN, SECOND):
+            self.assertEqual(by_id[order_id]["status"], "rejected")
+            self.assertEqual(by_id[order_id]["code"], "kit_incomplete")
+            self.assertEqual(by_id[order_id]["kit_incomplete"]["missing_ids"], [THIRD])
+            self.assertIn(f"нет файлов заказов {THIRD}", by_id[order_id]["message"])
+        self.assertEqual(by_id[PLAIN]["status"], "prepared")  # заказ вне комплекта уходит
+        self.assertEqual(Lifecycle.calls, [f"print:{PLAIN}"])
+        self.assertEqual(self.orderinfo_calls, [])
+        summary = result["print_summary"]
+        self.assertEqual((summary["requested"], summary["sent"], summary["in_print"]), (3, 1, 1))
+        self.assertEqual({item["code"] for item in summary["not_sent"]}, {"kit_incomplete"})
+
+    def test_confirmed_incomplete_kit_is_printed_and_recorded(self):
+        result = self._print(MAIN, SECOND, confirm_incomplete_kit=True)
+
+        self.assertEqual({item["status"] for item in result["items"]}, {"prepared"})
+        self.assertEqual(self._status(MAIN), "accepted_for_print")
+        self.assertTrue(result["items"][0]["kit_incomplete"]["confirmed"])
+        self.assertEqual(result["print_summary"]["in_print"], 2)
+        self.assertEqual(result["print_summary"]["missing"], [])
+        with self.database.session_factory() as session:
+            responses = [
+                action.cms_response_json for action in session.query(OrderAction).all()
+            ]
+        self.assertTrue(all(f'"missing_ids": ["{THIRD}"]' in value for value in responses))
+
+    def test_member_printed_in_another_run_is_not_missing(self):
+        with self.database.session_factory() as session, session.begin():
+            session.add(CheckRun(id="run-0", input_path=self.tmp.name, direction="digital", status="completed"))
+            session.add(OrderResult(id=10, run_id="run-0", order_id=THIRD, status="accepted_for_print", passed=True))
+
+        result = self._print(MAIN, SECOND)
+
+        self.assertEqual({item["status"] for item in result["items"]}, {"prepared"})
+
+    def test_sent_order_without_pdf_in_print_is_reported_missing(self):
+        """Заказ «отправлен», а его PDF в Print нет — сводка обязана это показать."""
+        service = self._print_service()
+        service.lifecycle_factory = Lifecycle  # перенос без PDF
+
+        result = service.prepare(OrderActionCommand((PLAIN,), run_id="run-1"), "print")
+
+        self.assertEqual(result["print_summary"]["sent"], 1)
+        self.assertEqual(result["print_summary"]["in_print"], 0)
+        self.assertEqual(result["print_summary"]["missing"], [PLAIN])

@@ -2030,6 +2030,7 @@ def create_app(
                 design_cost=payload.design_cost,
                 conflict_strategy=payload.conflict_strategy,
                 confirm_failed_processing=payload.confirm_failed_processing,
+                confirm_incomplete_kit=payload.confirm_incomplete_kit,
             ),
             action,
         )

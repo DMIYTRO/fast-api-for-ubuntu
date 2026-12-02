@@ -296,3 +296,53 @@ def test_persistently_locked_file_gets_an_actionable_message(tmp_path, monkeypat
     assert "занят другой программой на сетевом диске" in str(error.value)
     assert "job_(36056-26237531).pdf" in str(error.value)
     assert source.is_file()
+
+
+class _LosingPrintLifecycle(FileLifecycle):
+    """Перенос «прошёл», но PDF в Print так и не оказался (сетевой диск, чужой процесс)."""
+
+    def _move_all(self, moves, **kwargs):
+        completed = super()._move_all(moves, **kwargs)
+        for _source, destination, _reused in completed:
+            if destination.parent.name == "Print":
+                destination.unlink()
+        return completed
+
+
+class PrintFolderVerificationTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary_directory.name).resolve()
+        self.source = self.root / "face.pdf"
+        self.pdf = self.root / "PDF" / "Checked" / "1001.pdf"
+        self.preview = self.root / "Previews" / "face.png"
+        self.source.write_bytes(b"source")
+        self.pdf.parent.mkdir(parents=True)
+        self.preview.parent.mkdir()
+        self.pdf.write_bytes(b"pdf")
+        self.preview.write_bytes(b"preview")
+        self.order = {
+            "order_id": "1001",
+            "files": [{"path": str(self.source)}],
+            "pdf_path": str(self.pdf),
+            "preview_paths": [str(self.preview)],
+        }
+
+    def tearDown(self):
+        self.temporary_directory.cleanup()
+
+    def test_pdf_lands_in_print(self):
+        transition = FileLifecycle(self.root).accept_for_print(self.order)
+
+        printed = Path(transition.pdf_path)
+        self.assertEqual(printed.parent, self.root / "PDF" / "Print")
+        self.assertEqual(printed.read_bytes(), b"pdf")
+
+    def test_pdf_missing_in_print_rolls_back_and_fails(self):
+        with pytest.raises(FileLifecycleError, match="не появился в папке PDF/Print"):
+            _LosingPrintLifecycle(self.root).accept_for_print(self.order)
+
+        # Заказ не числится отправленным: исходник и превью возвращены на место.
+        self.assertTrue(self.source.exists())
+        self.assertTrue(self.preview.exists())
+        self.assertFalse((self.root / "Processed" / "face.pdf").exists())
