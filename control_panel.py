@@ -1425,6 +1425,7 @@ def create_app(
                 count_files=_auto_fetch_count_files,
                 run_unsettled=coordinator.has_unsettled_run,
                 interval_seconds=settings.auto_fetch_interval_seconds,
+                state_path=settings.auto_fetch_state_path,
             )
             if settings.auto_fetch_enabled
             else None

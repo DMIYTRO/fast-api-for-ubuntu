@@ -31,6 +31,10 @@ class AutoFetchRequest(BaseModel):
     options: CheckOptions | None = None
 
 
+class AutoFetchIntervalRequest(BaseModel):
+    interval_seconds: float
+
+
 def _service(request: Request) -> Any:
     service = getattr(request.app.state, "order_fetch_service", None)
     if service is None:
@@ -93,5 +97,13 @@ def create_order_fetch_router(
         )
         logger.info("auto_fetch.switched enabled=true")
         return service.enable(options)
+
+    @router.put("/api/order-fetch/auto/interval", dependencies=[Depends(protected)])
+    def auto_fetch_interval(request: Request, body: AutoFetchIntervalRequest) -> dict[str, Any]:
+        service = _auto_service(request)
+        try:
+            return service.set_interval(body.interval_seconds)
+        except ValueError as exc:
+            raise APIError(422, "auto_fetch_invalid_interval", str(exc)) from exc
 
     return router

@@ -20,6 +20,7 @@ export const useAutoFetchStore = defineStore("autoFetch", {
   }),
   getters: {
     enabled: (state) => Boolean(state.snapshot?.enabled),
+    intervalSeconds: (state) => Number(state.snapshot?.interval_seconds) || null,
   },
   actions: {
     apply(snapshot) {
@@ -56,6 +57,14 @@ export const useAutoFetchStore = defineStore("autoFetch", {
         this.error = error?.message || "Не удалось переключить таймер";
       } finally {
         this.switching = false;
+      }
+    },
+    async setInterval(seconds) {
+      this.error = "";
+      try {
+        this.apply(await orderFetchApi.autoInterval(seconds));
+      } catch (error) {
+        this.error = error?.message || "Не удалось изменить интервал таймера";
       }
     },
     schedule() {

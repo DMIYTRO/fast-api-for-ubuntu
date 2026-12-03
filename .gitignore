@@ -43,3 +43,4 @@ frontend/.vite/
 
 # Резервные копии БД не коммитим
 image_magic.db.bak*
+/auto_fetch_state.json

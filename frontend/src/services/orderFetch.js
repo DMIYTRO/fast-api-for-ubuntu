@@ -8,7 +8,10 @@ export const orderFetchApi = {
   autoStatus: () => request("/api/order-fetch/auto"),
   autoSwitch: (enabled, options) =>
     request("/api/order-fetch/auto", { method: "PUT", body: JSON.stringify(enabled ? { enabled, options } : { enabled }) }),
+  autoInterval: (seconds) =>
+    request("/api/order-fetch/auto/interval", { method: "PUT", body: JSON.stringify({ interval_seconds: seconds }) }),
 };
+
 
 export const FETCH_RUNNING_STATES = ["scanning", "copying"];
 export const isFetchRunning = (snapshot) => FETCH_RUNNING_STATES.includes(snapshot?.state);
@@ -140,9 +143,34 @@ export function formatCountdown(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
 }
 
-// Подпись таймера — только отсчёт. Пока что-то идёт (получение, проверка, ожидание решений),
-// таймер стоит на нуле; отсчёт идёт лишь в паузе между пустыми попытками.
+const plural = (n, one, few, many) => {
+  const mod10 = n % 10, mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return few;
+  return many;
+};
+
+// Почему таймер стоит на нуле: без причины «0:00» выглядело как «не сработал».
+export function autoFetchBlockerText(snapshot) {
+  if (snapshot?.state === "fetching") return "получение…";
+  if (snapshot?.state === "starting_check") return "запуск проверки…";
+  if (snapshot?.state !== "blocked") return "";
+  switch (snapshot.blocker) {
+    case "run": return "ждёт: проверка не закрыта";
+    case "files": {
+      const n = Number(snapshot.pending_files) || 0;
+      return n ? `ждёт: в папке ${n} ${plural(n, "файл", "файла", "файлов")}` : "ждёт: в папке файлы";
+    }
+    case "manual_fetch": return "ждёт: идёт получение";
+    case "folder_unreadable": return "папка недоступна";
+    default: return "ждёт";
+  }
+}
+
+// Подпись таймера: отсчёт в паузе между пустыми попытками, иначе — 0:00 и причина ожидания.
 export function autoFetchLabel(snapshot, secondsLeft = snapshot?.next_due_in) {
   if (!snapshot?.enabled && !["fetching", "starting_check"].includes(snapshot?.state)) return "";
-  return snapshot.state === "waiting_interval" ? formatCountdown(secondsLeft) : formatCountdown(0);
+  if (snapshot.state === "waiting_interval") return formatCountdown(secondsLeft);
+  const reason = autoFetchBlockerText(snapshot);
+  return reason ? `0:00 · ${reason}` : formatCountdown(0);
 }

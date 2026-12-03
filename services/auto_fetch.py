@@ -24,9 +24,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 from services.order_fetch import FetchAlreadyRunning
@@ -34,6 +37,9 @@ from services.order_fetch import FetchAlreadyRunning
 logger = logging.getLogger("image_magic.auto_fetch")
 
 DEFAULT_INTERVAL_SECONDS = 300.0
+# Пределы паузы, которую оператор выбирает в шапке (``set_interval``).
+MIN_INTERVAL_SECONDS = 60.0
+MAX_INTERVAL_SECONDS = 86400.0
 DEFAULT_TICK_SECONDS = 3.0
 SUBMIT_ATTEMPTS = 3
 
@@ -69,12 +75,17 @@ class AutoFetchService:
         interval_seconds: float = DEFAULT_INTERVAL_SECONDS,
         tick_seconds: float = DEFAULT_TICK_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        state_path: Path | None = None,
     ) -> None:
         self._fetch = fetch_service
         self._submit_check = submit_check
         self._count_files = count_files
         self._run_unsettled = run_unsettled
         self.interval_seconds = max(0.0, float(interval_seconds))
+        self._state_path = Path(state_path) if state_path else None
+        saved = self._load_interval()
+        if saved is not None:
+            self.interval_seconds = saved
         self._tick_seconds = max(0.05, float(tick_seconds))
         self._clock = clock
         self._lock = threading.RLock()
@@ -135,6 +146,47 @@ class AutoFetchService:
             self._enabled = False
             self._blocker = None
             return self._snapshot_locked()
+
+    def set_interval(self, seconds: float) -> dict[str, Any]:
+        """Меняет паузу между пустыми попытками; идущий отсчёт пересчитывается от прошлой попытки.
+
+        Значение сохраняется в ``state_path`` и переживает рестарт (сам таймер — нет).
+        """
+        value = float(seconds)
+        if not MIN_INTERVAL_SECONDS <= value <= MAX_INTERVAL_SECONDS:
+            raise ValueError(
+                f"Интервал таймера должен быть от {int(MIN_INTERVAL_SECONDS // 60)} мин "
+                f"до {int(MAX_INTERVAL_SECONDS // 3600)} ч"
+            )
+        with self._lock:
+            if value != self.interval_seconds:
+                logger.info("auto_fetch.interval_changed %ss -> %ss", self.interval_seconds, value)
+            self.interval_seconds = value
+            self._save_interval(value)
+            self._tick_locked()
+            return self._snapshot_locked()
+
+    def _load_interval(self) -> float | None:
+        if self._state_path is None or not self._state_path.is_file():
+            return None
+        try:
+            value = float(json.loads(self._state_path.read_text("utf-8"))["interval_seconds"])
+        except Exception as exc:  # noqa: BLE001 — битый файл: берём интервал из настроек
+            logger.warning("auto_fetch.state_unreadable path=%s error=%s", self._state_path, exc)
+            return None
+        if not MIN_INTERVAL_SECONDS <= value <= MAX_INTERVAL_SECONDS:
+            return None
+        return value
+
+    def _save_interval(self, value: float) -> None:
+        if self._state_path is None:
+            return
+        tmp = self._state_path.with_name(self._state_path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps({"interval_seconds": value}), "utf-8")
+            os.replace(tmp, self._state_path)
+        except OSError as exc:
+            logger.warning("auto_fetch.state_save_failed path=%s error=%s", self._state_path, exc)
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:

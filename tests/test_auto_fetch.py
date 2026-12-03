@@ -387,3 +387,30 @@ def test_count_source_files_follows_scan_rules(tmp_path: Path):
 
 def test_count_source_files_missing_root_is_zero(tmp_path: Path):
     assert count_source_files(tmp_path / "nope", ()) == 0
+
+
+def test_set_interval_shortens_running_countdown_and_validates(env):
+    service, fetch, _world, clock = env
+    service.enable(OPTIONS)
+    fetch.finish(moved=0)
+    service.tick()
+    clock.advance(70)
+    snapshot = service.set_interval(60)
+    assert snapshot["interval_seconds"] == 60
+    assert fetch.starts == 2  # пауза 60 с уже прошла — попытка сразу
+    with pytest.raises(ValueError):
+        service.set_interval(30)
+    with pytest.raises(ValueError):
+        service.set_interval(90_000)
+
+
+def test_interval_survives_restart(tmp_path):
+    state = tmp_path / "auto_fetch_state.json"
+    make = lambda: AutoFetchService(
+        fetch_service=None, submit_check=lambda o: {}, count_files=lambda o: 0,
+        run_unsettled=lambda: False, interval_seconds=INTERVAL, state_path=state,
+    )
+    make().set_interval(420)
+    assert make().interval_seconds == 420
+    state.write_text("garbage")
+    assert make().interval_seconds == INTERVAL

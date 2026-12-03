@@ -68,7 +68,7 @@ it("shows the timer button off by default and enables it with the check options"
   }));
   expect(button().textContent).toContain("Таймер: вкл");
   expect(button().getAttribute("aria-pressed")).toBe("true");
-  expect(status().textContent).toBe("0:00");
+  expect(status().textContent).toBe("0:00 · получение…");
 });
 
 it("turns the timer off without options", async () => {
@@ -88,7 +88,7 @@ it("keeps the timer at zero while files wait for decisions", async () => {
     ...off, enabled: true, state: "blocked", blocker: "files", pending_files: 12,
   });
   await mountDashboard();
-  expect(status().textContent).toBe("0:00");
+  expect(status().textContent).toBe("0:00 · ждёт: в папке 12 файлов");
 });
 
 it("hides the button when the server has no timer", async () => {

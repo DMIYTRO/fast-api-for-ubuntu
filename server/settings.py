@@ -422,6 +422,8 @@ class Settings:
     # следующего; выключатель убирает ручки таймера (404), поток не запускается.
     auto_fetch_enabled: bool = True
     auto_fetch_interval_seconds: float = 300.0
+    # Интервал, выбранный оператором в шапке, переживает рестарт (None — не сохранять).
+    auto_fetch_state_path: Path | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -737,6 +739,10 @@ class Settings:
                 else None
             ),
             auto_fetch_enabled=_env_bool("IMAGE_MAGIC_AUTO_FETCH_ENABLED", True),
+            auto_fetch_state_path=Path(
+                os.environ.get("IMAGE_MAGIC_AUTO_FETCH_STATE_FILE")
+                or PROJECT_DIR / "auto_fetch_state.json"
+            ),
             auto_fetch_interval_seconds=_env_float(
                 "IMAGE_MAGIC_AUTO_FETCH_INTERVAL_SECONDS", 300.0, minimum=10.0, maximum=86400.0
             ),

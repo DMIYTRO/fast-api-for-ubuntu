@@ -198,3 +198,13 @@ def test_full_cycle_through_real_check_and_closed_batch_gate(make_client, tmp_pa
         path.unlink()
     service.tick()
     assert fetch.starts == 2
+
+
+def test_interval_can_be_changed_and_is_validated(make_client):
+    client, _app, _fetch = make_client()
+    response = client.put("/api/order-fetch/auto/interval", json={"interval_seconds": 600})
+    assert response.status_code == 200
+    assert response.json()["interval_seconds"] == 600
+    assert client.get("/api/order-fetch/auto").json()["interval_seconds"] == 600
+    bad = client.put("/api/order-fetch/auto/interval", json={"interval_seconds": 5})
+    assert bad.status_code == 422

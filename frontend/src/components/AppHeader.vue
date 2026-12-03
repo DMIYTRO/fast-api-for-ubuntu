@@ -1,10 +1,16 @@
 <script setup>
 // showFetch/fetchBusy — кнопка «Получить заказ» (только на рабочем пульте, см. OrderFetch.vue).
 // autoFetch* — кнопка-переключатель таймера «Получить заказ» (stores/autoFetch.js) и его подпись.
-defineProps({ path: String, status: String, connection: String, showFetch: Boolean, fetchBusy: Boolean, showAutoFetch: Boolean, autoFetchOn: Boolean, autoFetchBusy: Boolean, autoFetchLabel: String });
-defineEmits(["new-check", "fetch-orders", "toggle-auto-fetch", "logout"]);
+const props = defineProps({ path: String, status: String, connection: String, showFetch: Boolean, fetchBusy: Boolean, showAutoFetch: Boolean, autoFetchOn: Boolean, autoFetchBusy: Boolean, autoFetchLabel: String, autoFetchInterval: Number });
+const emit = defineEmits(["new-check", "fetch-orders", "toggle-auto-fetch", "auto-fetch-interval", "logout"]);
 import { theme, toggleTheme } from "../theme.js";
 
+// Своё число минут: неверное значение откатывается к текущему интервалу сервера.
+function onInterval(event) {
+  const minutes = Math.round(Number(event.target.value));
+  if (Number.isFinite(minutes) && minutes >= 1 && minutes <= 1440) emit("auto-fetch-interval", minutes * 60);
+  else event.target.value = props.autoFetchInterval ? Math.round(props.autoFetchInterval / 60) : "";
+}
 const labels = { queued: "В очереди", running: "Проверка идёт", waiting_confirmation: "Нужно решение", completed: "Готово", failed: "Ошибка", cancelled: "Отменено" };
 </script>
 
@@ -32,6 +38,9 @@ const labels = { queued: "В очереди", running: "Проверка идё�
       <RouterLink class="button ghost small" to="/history">История</RouterLink>
       <button v-if="showFetch" class="button ghost small order-fetch-button" type="button" :disabled="fetchBusy" :aria-busy="fetchBusy" title="Получить файлы в рабочую папку и запустить проверку" @click="$emit('fetch-orders')">Получить заказ</button>
       <span v-if="showAutoFetch && autoFetchOn && autoFetchLabel" class="auto-fetch-status" role="status" :title="autoFetchLabel">{{ autoFetchLabel }}</span>
+      <label v-if="showAutoFetch" class="auto-fetch-interval" title="Пауза между попытками получить заказы, когда новых файлов нет (1–1440 мин)">
+        <input type="number" min="1" max="1440" step="1" :value="autoFetchInterval ? Math.round(autoFetchInterval / 60) : ''" :disabled="autoFetchBusy" aria-label="Интервал таймера, минут" @change="onInterval" @keydown.enter="$event.target.blur()" /> мин
+      </label>
       <button v-if="showAutoFetch" class="button small auto-fetch-button" :class="autoFetchOn ? 'secondary is-on' : 'ghost'" type="button" :aria-pressed="autoFetchOn" :disabled="autoFetchBusy" :title="autoFetchOn ? 'Выключить таймер: заказы больше не будут получаться сами' : 'Включить таймер: получать заказы и запускать проверку, как только прошлая партия закрыта'" @click="$emit('toggle-auto-fetch')">Таймер: {{ autoFetchOn ? "вкл" : "выкл" }}</button>
       <button class="button primary small" @click="$emit('new-check')">＋ Новая проверка</button>
       <button class="button ghost small theme-toggle" type="button" :aria-pressed="theme === 'dark'" :title="theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'" @click="toggleTheme">
