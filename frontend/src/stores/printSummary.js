@@ -1,4 +1,4 @@
-// «В печать»: подтверждение неполного комплекта и сводка «отправлено → в папке Print».
+// «В печать»: отказ по неполному комплекту и сводка «отправлено → в папке Print».
 //
 // Сервер отклоняет заказы неполного комплекта с code «kit_incomplete» (Sborka при печати
 // главного заказа засчитывает весь комплект, а PDF недостающих заказов в Print не попадут,
@@ -7,7 +7,7 @@
 
 import { orderIdentity } from "./orderIdentity.js";
 
-// { kits: [{ main_id, size, present, missing_ids }], orders, confirmFailed } или null.
+// { kits: [{ main_id, size, present, missing_ids, unselected_ids }], orders, confirmFailed } или null.
 export function kitIncompletePromptFor(items, selectedOrders, resultIdentity, confirmFailed = false) {
   const rejected = (items || []).filter((item) => item?.code === "kit_incomplete");
   if (!rejected.length) return null;
@@ -19,8 +19,10 @@ export function kitIncompletePromptFor(items, selectedOrders, resultIdentity, co
     const mainId = String(info.main_id ?? "");
     if (!kits.has(mainId)) {
       const missing = (info.missing_ids || []).map(String);
+      const unselected = (info.unselected_ids || []).map(String);
       const size = Number(info.size) || 0;
-      kits.set(mainId, { main_id: mainId, size, present: Math.max(size - missing.length, 0), missing_ids: missing });
+      const present = info.present == null ? Math.max(size - missing.length, 0) : Number(info.present);
+      kits.set(mainId, { main_id: mainId, size, present, missing_ids: missing, unselected_ids: unselected });
     }
   }
   const orders = (selectedOrders || []).filter((order) => identities.has(orderIdentity(order)));

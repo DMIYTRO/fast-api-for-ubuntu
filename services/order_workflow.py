@@ -952,19 +952,29 @@ class OrderWorkflowService:
         return str(order.get("aggregate_id") or order.get("order_id") or order.get("id"))
 
     def _prepare_print_with_kits(self, command: OrderActionCommand) -> dict[str, list[dict[str, Any]]]:
-        """Заказ комплекта, главный заказ которого уже возвращён, в печать не уходит.
+        """Заказ комплекта уходит в печать только вместе со всем комплектом.
 
-        Неполный комплект (части заказов в Image Magic нет: файл не дошёл до входной
-        папки) — только с подтверждением оператора: печать главного заказа Sborka
-        засчитывает всему комплекту («7 статус замовлення №26297802 змінений», 30.11),
-        а PDF недостающих заказов в Print не появятся (комплект 26297802: 4 из 7).
+        Печать главного заказа Sborka засчитывает всему комплекту («6 статус замовлення
+        №26320214 змінений», 03.12), а PDF заказов, не отправленных в этом же запросе,
+        в Print не появятся: 26320214 ушёл один, пять его заказов остались в PDF/Checked.
+        Поэтому каждый заказ комплекта должен быть в запросе или уже в печати (в любой
+        проверке); отменённые клиентом не ждём. Иначе весь комплект отклоняется с
+        ``kit_incomplete`` без возможности подтвердить: и когда файла заказа нет в
+        проверке (комплект 26297802, 30.11: 4 из 7), и когда заказ есть, но не выбран.
+        Заказ комплекта, главный заказ которого уже возвращён, в печать не уходит.
         """
         allowed: list[str] = []
         blocked: list[dict[str, Any]] = []
-        missing_by_kit: dict[tuple[str, str], list[str]] = {}
-        notes: dict[str, dict[str, Any]] = {}
+        resolved: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any] | None]] = []
+        requested_by_kit: dict[tuple[str, str], set[str]] = {}
         for order_ref in command.order_ids:
             run, order, kit = self._kit_of(order_ref, command.run_id, live=False)
+            resolved.append((order_ref, run, order, kit))
+            if kit is not None:
+                key = (str(run.get("id") or ""), str(kit["main_id"]))
+                requested_by_kit.setdefault(key, set()).add(str(order.get("order_id")))
+        missing_by_kit: dict[tuple[str, str], dict[str, Any]] = {}
+        for order_ref, run, order, kit in resolved:
             if kit is None:
                 allowed.append(order_ref)
                 continue
@@ -985,54 +995,63 @@ class OrderWorkflowService:
                 continue
             key = (str(run.get("id") or ""), str(kit["main_id"]))
             if key not in missing_by_kit:
-                missing_by_kit[key] = self._kit_missing_members(run, kit)
-            missing = missing_by_kit[key]
-            if missing:
-                info = {
-                    "main_id": str(kit["main_id"]),
-                    "size": int(kit.get("size") or len(kit.get("member_ids") or [])),
-                    "missing_ids": missing,
-                }
-                if not command.confirm_incomplete_kit:
-                    blocked.append({
-                        "order_id": str(order.get("order_id")),
-                        "status": "rejected",
-                        "code": "kit_incomplete",
-                        "message": kit_incomplete_message(info),
-                        "kit_incomplete": info,
-                    })
-                    continue
-                notes[str(order.get("order_id"))] = {"kit_incomplete": {**info, "confirmed": True}}
-                logger.warning(
-                    "order.kit_incomplete_print_confirmed run_id=%s order_id=%s main_id=%s missing=%s",
-                    key[0], order.get("order_id"), kit["main_id"], ",".join(missing),
-                )
+                missing_by_kit[key] = self._kit_print_gaps(run, kit, requested_by_kit[key])
+            info = missing_by_kit[key]
+            if info["missing_ids"] or info["unselected_ids"]:
+                blocked.append({
+                    "order_id": str(order.get("order_id")),
+                    "status": "rejected",
+                    "code": "kit_incomplete",
+                    "message": kit_incomplete_message(info),
+                    "kit_incomplete": info,
+                })
+                continue
             allowed.append(order_ref)
+        for key, info in missing_by_kit.items():
+            if info["missing_ids"] or info["unselected_ids"]:
+                logger.warning(
+                    "order.kit_incomplete_print_refused run_id=%s main_id=%s missing=%s unselected=%s",
+                    key[0], key[1], ",".join(info["missing_ids"]), ",".join(info["unselected_ids"]),
+                )
         items = list(blocked)
         if allowed:
-            items = self._prepare(
-                replace(command, order_ids=tuple(allowed)), "print", print_notes=notes
-            )["items"] + items
+            items = self._prepare(replace(command, order_ids=tuple(allowed)), "print")["items"] + items
         return {"items": items}
 
-    def _kit_missing_members(self, run: Mapping[str, Any], kit: Mapping[str, Any]) -> list[str]:
-        """Заказы комплекта, которых нет в этой проверке и которые ещё не уходили в печать.
+    def _kit_print_gaps(
+        self, run: Mapping[str, Any], kit: Mapping[str, Any], requested: set[str]
+    ) -> dict[str, Any]:
+        """Ожидаемое и фактическое количество заказов комплекта для «В печать».
 
-        Порядок — как в комплекте. Заказ, уже отправленный в печать в другой проверке
-        (комплект шёл по частям), недостающим не считается.
+        ``missing_ids`` — заказов нет в проверке (файл не дошёл) и они не в печати;
+        ``unselected_ids`` — заказ есть в проверке, но не выбран в этом запросе и не в печати.
+        Заказ, уже отправленный в печать (в этой или другой проверке), и заказ, отменённый
+        клиентом, недостающим не считаются. Порядок — как в комплекте.
         """
-        present = {str(item.get("order_id")) for item in run_orders(run)}
-        absent = [str(member) for member in kit.get("member_ids") or [] if str(member) not in present]
-        if not absent:
-            return []
-        with self.session_factory() as session:
-            printed = set(session.scalars(
-                select(OrderResult.order_id).where(
-                    OrderResult.order_id.in_(absent),
-                    OrderResult.status == "accepted_for_print",
-                )
-            ))
-        return [member for member in absent if member not in printed]
+        members = [str(member) for member in kit.get("member_ids") or []]
+        statuses = {str(item.get("order_id")): item.get("status") for item in run_orders(run)}
+        open_members = [
+            member for member in members
+            if member not in requested
+            and statuses.get(member) not in ("accepted_for_print", "cancelled")
+        ]
+        printed: set[str] = set()
+        if open_members:
+            with self.session_factory() as session:
+                printed = set(session.scalars(
+                    select(OrderResult.order_id).where(
+                        OrderResult.order_id.in_(open_members),
+                        OrderResult.status == "accepted_for_print",
+                    )
+                ))
+        gaps = [member for member in open_members if member not in printed]
+        return {
+            "main_id": str(kit["main_id"]),
+            "size": int(kit.get("size") or len(members)),
+            "present": sum(1 for member in members if member in statuses),
+            "missing_ids": [member for member in gaps if member not in statuses],
+            "unselected_ids": [member for member in gaps if member in statuses],
+        }
 
     def _prepare_reject_with_kits(self, command: OrderActionCommand) -> dict[str, list[dict[str, Any]]]:
         """Возврат: комплект — через главный заказ в Sborka, остальные — только локально.

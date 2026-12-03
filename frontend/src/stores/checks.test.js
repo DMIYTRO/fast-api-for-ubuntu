@@ -674,7 +674,7 @@ describe("checks store", () => {
     await store.act("print", "");
 
     expect(print).toHaveBeenCalledWith({
-      order_ids: ["client-a:100", "client-b:100"], run_id: "run-1", conflict_strategy: "replace", confirm_failed_processing: false, confirm_incomplete_kit: false,
+      order_ids: ["client-a:100", "client-b:100"], run_id: "run-1", conflict_strategy: "replace", confirm_failed_processing: false,
     });
   });
 
@@ -725,7 +725,7 @@ describe("checks store", () => {
     await store.act("print", "", "fail", true);
 
     expect(print).toHaveBeenCalledWith({
-      order_ids: ["100"], run_id: "run-1", conflict_strategy: "fail", confirm_failed_processing: true, confirm_incomplete_kit: false,
+      order_ids: ["100"], run_id: "run-1", conflict_strategy: "fail", confirm_failed_processing: true,
     });
   });
 
@@ -746,22 +746,15 @@ describe("checks store", () => {
           { order_id: "26297802", status: "rejected", code: "kit_incomplete", message: "Комплект неполный", kit_incomplete: info },
         ],
         print_summary: { requested: 2, sent: 1, in_print: 1, missing: [], already_sent: [], not_sent: [{ order_id: "26297802", code: "kit_incomplete" }] },
-      })
-      .mockResolvedValueOnce({
-        items: [{ order_id: "26297802", status: "prepared", print_verified: true }],
-        print_summary: { requested: 1, sent: 1, in_print: 1, missing: [], already_sent: [], not_sent: [] },
       });
     vi.spyOn(api, "orders").mockResolvedValue({ items: [] });
 
     await store.act("print", "");
 
-    expect(store.kitIncompletePrompt.kits).toEqual([{ main_id: "26297802", size: 7, present: 4, missing_ids: info.missing_ids }]);
+    expect(store.kitIncompletePrompt.kits).toEqual([{ main_id: "26297802", size: 7, present: 4, missing_ids: info.missing_ids, unselected_ids: [] }]);
     expect(store.kitIncompletePrompt.orders.map((order) => order.order_id)).toEqual(["26297802"]);
-
-    await store.act("print", "", "replace", false, { orders: store.kitIncompletePrompt.orders, confirmIncompleteKit: true });
-
-    expect(print).toHaveBeenLastCalledWith(expect.objectContaining({ order_ids: ["18930:26297802"], confirm_incomplete_kit: true }));
-    expect(store.kitIncompletePrompt).toBeNull();
+    expect(print).toHaveBeenCalledTimes(1);
+    expect(print.mock.calls[0][0]).not.toHaveProperty("confirm_incomplete_kit");
     expect(store.lastPrintSummary.in_print).toBe(1);
   });
 });

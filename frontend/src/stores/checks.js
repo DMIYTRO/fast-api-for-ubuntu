@@ -103,7 +103,7 @@ export const useChecksStore = defineStore("checks", {
     runSelectionSequence: 0, runResyncSequence: 0,
     runKits: {}, runKitsLoadedAt: {},
     events: [], drawerOpen: false, stopEvents: null, actionResults: {}, returnComments: {}, returnDesign: {}, conflictPrompt: null,
-    // «В печать» неполного комплекта ждёт подтверждения: { kits, orders, confirmFailed }.
+    // «В печать» неполного комплекта отклонён: { kits, orders, confirmFailed } для диалога.
     kitIncompletePrompt: null,
     // Сводка последнего «В печать»: запрошено, отправлено, в папке Print, не отправлено.
     lastPrintSummary: null,
@@ -506,9 +506,7 @@ export const useChecksStore = defineStore("checks", {
       // Заказ комплекта показан в карточке комплекта: перечитать её страницу.
       useKitsStore().scheduleRefresh();
     },
-    // options.orders — повторная отправка заказов из подтверждения неполного комплекта
-    // (их выбор уже снят); options.confirmIncompleteKit — оператор подтвердил печать без
-    // недостающих заказов комплекта.
+    // options.orders — повторная отправка уже снятых с выбора заказов.
     async act(action, comment, conflictStrategy = "replace", confirmFailed = false, options = {}) {
       const retry = Array.isArray(options.orders);
       const selectedOrders = retry ? options.orders : this.selectedOrders;
@@ -528,7 +526,6 @@ export const useChecksStore = defineStore("checks", {
           run_id,
           conflict_strategy: conflictStrategy,
           confirm_failed_processing: forcedSelected,
-          confirm_incomplete_kit: Boolean(options.confirmIncompleteKit),
         })]
         : (await Promise.all(rejectGroups(selectedOrders).map(async (group) => {
           // Заказы одного комплекта — по очереди, главный первым: Sborka возвращает

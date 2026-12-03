@@ -27,15 +27,19 @@ def pdf_in_print(path: Any) -> bool:
 
 
 def kit_incomplete_message(info: Mapping[str, Any]) -> str:
+    """Почему заказ комплекта не отправлен в печать: ожидается N, есть M, чего не хватает."""
     missing = [str(item) for item in info.get("missing_ids") or []]
+    unselected = [str(item) for item in info.get("unselected_ids") or []]
     size = int(info.get("size") or 0)
-    present = max(size - len(missing), 0)
-    return (
-        f"Комплект {info.get('main_id')} неполный: есть {present} из {size} заказов, "
-        f"нет файлов заказов {', '.join(missing)}. Sborka отметит проведённым весь комплект, "
-        "а PDF недостающих заказов в папку Print не попадут. Найдите их файлы и проверьте, "
-        "или отправьте без них по подтверждению."
-    )
+    present = info.get("present")
+    present = max(size - len(missing), 0) if present is None else int(present)
+    parts = [f"Комплект {info.get('main_id')} не отправлен в печать: ожидается {size}, в проверке {present}."]
+    if missing:
+        parts.append(f"Нет файлов заказов {', '.join(missing)} — найдите их и проверьте вместе с комплектом.")
+    if unselected:
+        parts.append(f"Не выбраны заказы {', '.join(unselected)} — отправляйте комплект целиком.")
+    parts.append("Sborka при печати главного заказа отмечает проведённым весь комплект.")
+    return " ".join(parts)
 
 
 def print_summary(

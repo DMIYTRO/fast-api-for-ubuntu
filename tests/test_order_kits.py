@@ -511,15 +511,19 @@ class IncompleteKitPrintTests(_KitRunFixture, unittest.TestCase):
             OrderActionCommand(tuple(ids), run_id="run-1", **flags), "print"
         )
 
-    def test_incomplete_kit_needs_confirmation(self):
+    def test_incomplete_kit_is_refused(self):
         result = self._print(MAIN, SECOND, PLAIN)
 
         by_id = {item["order_id"]: item for item in result["items"]}
         for order_id in (MAIN, SECOND):
             self.assertEqual(by_id[order_id]["status"], "rejected")
             self.assertEqual(by_id[order_id]["code"], "kit_incomplete")
-            self.assertEqual(by_id[order_id]["kit_incomplete"]["missing_ids"], [THIRD])
-            self.assertIn(f"нет файлов заказов {THIRD}", by_id[order_id]["message"])
+            info = by_id[order_id]["kit_incomplete"]
+            self.assertEqual((info["size"], info["present"]), (3, 2))
+            self.assertEqual(info["missing_ids"], [THIRD])
+            self.assertEqual(info["unselected_ids"], [])
+            self.assertIn("ожидается 3, в проверке 2", by_id[order_id]["message"])
+            self.assertIn(f"Нет файлов заказов {THIRD}", by_id[order_id]["message"])
         self.assertEqual(by_id[PLAIN]["status"], "prepared")  # заказ вне комплекта уходит
         self.assertEqual(Lifecycle.calls, [f"print:{PLAIN}"])
         self.assertEqual(self.orderinfo_calls, [])
@@ -527,19 +531,37 @@ class IncompleteKitPrintTests(_KitRunFixture, unittest.TestCase):
         self.assertEqual((summary["requested"], summary["sent"], summary["in_print"]), (3, 1, 1))
         self.assertEqual({item["code"] for item in summary["not_sent"]}, {"kit_incomplete"})
 
-    def test_confirmed_incomplete_kit_is_printed_and_recorded(self):
+    def test_incomplete_kit_cannot_be_confirmed(self):
         result = self._print(MAIN, SECOND, confirm_incomplete_kit=True)
 
+        self.assertEqual({item["code"] for item in result["items"]}, {"kit_incomplete"})
+        self.assertEqual(Lifecycle.calls, [])
+        self.assertNotEqual(self._status(MAIN), "accepted_for_print")
+
+    def test_main_alone_is_refused_while_kit_orders_wait_in_the_run(self):
+        """26320214 (03.12): главный ушёл один, Sborka отметила все 6, пять PDF остались в Checked."""
+        self.run["orders"][THIRD] = {**self.run["orders"][SECOND], "order_id": THIRD, "aggregate_id": THIRD}
+        self.run["orders"][THIRD]["kit"] = {**self.run["orders"][SECOND]["kit"], "position": 3}
+
+        result = self._print(MAIN)
+
+        item = result["items"][0]
+        self.assertEqual(item["code"], "kit_incomplete")
+        self.assertEqual(item["kit_incomplete"]["missing_ids"], [])
+        self.assertEqual(item["kit_incomplete"]["unselected_ids"], [SECOND, THIRD])
+        self.assertIn(f"Не выбраны заказы {SECOND}, {THIRD}", item["message"])
+        self.assertEqual(Lifecycle.calls, [])
+
+        result = self._print(MAIN, SECOND, THIRD)
         self.assertEqual({item["status"] for item in result["items"]}, {"prepared"})
-        self.assertEqual(self._status(MAIN), "accepted_for_print")
-        self.assertTrue(result["items"][0]["kit_incomplete"]["confirmed"])
-        self.assertEqual(result["print_summary"]["in_print"], 2)
-        self.assertEqual(result["print_summary"]["missing"], [])
-        with self.database.session_factory() as session:
-            responses = [
-                action.cms_response_json for action in session.query(OrderAction).all()
-            ]
-        self.assertTrue(all(f'"missing_ids": ["{THIRD}"]' in value for value in responses))
+
+    def test_rest_of_kit_goes_after_main_was_already_printed(self):
+        self.run["orders"][THIRD] = {**self.run["orders"][SECOND], "order_id": THIRD, "aggregate_id": THIRD}
+        self.run["orders"][MAIN]["status"] = "accepted_for_print"
+
+        result = self._print(SECOND, THIRD)
+
+        self.assertEqual({item["status"] for item in result["items"]}, {"prepared"})
 
     def test_member_printed_in_another_run_is_not_missing(self):
         with self.database.session_factory() as session, session.begin():

@@ -111,7 +111,7 @@ async function act(action, comment, confirmFailed = false, options = {}) {
     if (summary?.tone === "error") printNotice.value = summary;
     else if (summary && action === "print") printNotice.value = null;
     toast.value = checks.kitIncompletePrompt
-      ? "Комплект неполный: подтвердите отправку или отмените."
+      ? "Комплект неполный: в печать не отправлен."
       : summary?.text || actionToast(result, action);
   }
   catch (error) { toast.value = error.message; }
@@ -131,13 +131,6 @@ async function resolveConflict(strategy) {
     actionBusy.value = false;
     window.setTimeout(() => toast.value = "", 5000);
   }
-}
-// «Отправить без недостающих»: те же заказы ещё раз, с подтверждением неполного комплекта.
-async function confirmIncompleteKit() {
-  const prompt = checks.kitIncompletePrompt;
-  if (!prompt) return;
-  checks.kitIncompletePrompt = null;
-  await act("print", "", prompt.confirmFailed, { orders: prompt.orders, confirmIncompleteKit: true });
 }
 function expired() { auth.authenticated = false; router.replace("/login"); }
 function updateBackToTop() { showBackToTop.value = window.scrollY > 600; }
@@ -212,15 +205,15 @@ onBeforeUnmount(() => {
   </div>
   <div v-if="checks.kitIncompletePrompt" class="confirm-backdrop">
     <section class="confirm-card" role="dialog" aria-modal="true">
-      <h3>Неполный комплект</h3>
+      <h3>Неполный комплект — в печать не отправлен</h3>
       <div v-for="kit in checks.kitIncompletePrompt.kits" :key="kit.main_id" class="kit-return-warning" role="alert">
-        <strong>Комплект {{ kit.main_id }}: есть {{ kit.present }} из {{ kit.size }} заказов</strong>
-        <span>Нет файлов заказов: {{ kit.missing_ids.join(", ") }}.</span>
+        <strong>Комплект {{ kit.main_id }}: ожидается {{ kit.size }}, в проверке {{ kit.present }}</strong>
+        <span v-if="kit.missing_ids.length">Нет файлов заказов: {{ kit.missing_ids.join(", ") }} — найдите их, положите во входную папку и проверьте вместе с комплектом.</span>
+        <span v-if="kit.unselected_ids.length">Не выбраны заказы: {{ kit.unselected_ids.join(", ") }} — отметьте главный заказ (выберется весь комплект) или нажмите «В печать» в карточке комплекта.</span>
       </div>
-      <p>При печати главного заказа Sborka отметит проведённым весь комплект, а PDF недостающих заказов в папку Print не попадут. Лучше найти их файлы, положить во входную папку и проверить вместе с комплектом.</p>
+      <p>При печати главного заказа Sborka отмечает проведённым весь комплект, а PDF заказов, не отправленных вместе с ним, в папку Print не попадут. Поэтому комплект уходит в печать только целиком.</p>
       <div>
-        <button class="button secondary" :disabled="actionBusy" @click="checks.kitIncompletePrompt = null">Отмена</button>
-        <button class="button danger" :disabled="actionBusy" @click="confirmIncompleteKit">Отправить без недостающих</button>
+        <button class="button primary" @click="checks.kitIncompletePrompt = null">Понятно</button>
       </div>
     </section>
   </div>

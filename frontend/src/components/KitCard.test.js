@@ -81,6 +81,9 @@ describe("KitCard", () => {
     await mount();
     const badge = host.querySelector(".kit-incomplete");
     expect(badge.textContent).toBe("Неполный: 3/5");
+    const indicator = host.querySelector(".kit-indicator");
+    expect(indicator.textContent).toBe("Комплект 3/5");
+    expect(indicator.classList.contains("kit-indicator-short")).toBe(true);
     expect(badge.title).toContain("26234884, 26234885");
     badge.click();
     await nextTick();
@@ -363,6 +366,28 @@ describe("KitCard", () => {
     expect(box(MAIN).checked).toBe(true);
 
     box(MAIN).click();
+    await settle();
+    expect(checks.selected).toEqual([]);
+  });
+
+  it("the checkbox of the opened main order card selects the whole kit too (26320214)", async () => {
+    const { checks } = await mount();
+    const orders = Array.from({ length: 6 }, (_, index) => dto(26234881 + index));
+    const members = orders.map((order, index) => member(order.order_id, index + 1));
+    api.kitOrders.mockImplementation(async (_run, _main, { page, page_size }) => ({
+      items: orders.slice((page - 1) * page_size, page * page_size).map((order) => ({ ...order })),
+      members, page, total: orders.length, total_pages: Math.ceil(orders.length / page_size),
+    }));
+    button("Показать заказы").click();
+    await settle();
+    host.querySelector(`.kit-row[data-order="36056:${MAIN}"]`).click();
+    await settle();
+
+    host.querySelector(".kit-full .select-order input").click();
+    await settle();
+    expect(checks.selected).toHaveLength(6);
+
+    host.querySelector(".kit-full .select-order input").click();
     await settle();
     expect(checks.selected).toEqual([]);
   });

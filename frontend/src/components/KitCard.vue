@@ -34,6 +34,11 @@ const items = computed(() => page.value?.items || []);
 const totalPages = computed(() => page.value?.total_pages || 1);
 const size = computed(() => Number(kit.value.size) || 0);
 const active = computed(() => Number(kit.value.active) || 0);
+// Фактически в проверке / ожидается по Sborka (sets_array).
+const present = computed(() => Number(kit.value.present ?? active.value) || 0);
+const indicatorTitle = computed(() => `В проверке ${present.value} из ${size.value} заказов комплекта. `
+  + (kit.value.incomplete ? "Комплект неполный — в печать не отправляется. " : "")
+  + "Печать и возврат главного заказа Sborka применяет ко всему комплекту.");
 const missingIds = computed(() => (kit.value.missing_ids || []).map(String));
 const missingTitle = computed(() => `Нет в этой проверке: ${missingIds.value.join(", ") || "—"}`);
 const counts = computed(() => kit.value.counts || {});
@@ -121,6 +126,11 @@ function onRowClick(event, item) {
   kits.expand(main.value, idOf(item));
 }
 // Главный заказ тянет за собой весь комплект (все страницы), остальные переключаются по одному.
+// Тот же выбор и у чекбокса раскрытой карточки заказа (RunOrderCard): 26320214 (03.12)
+// ушёл в печать один, потому что чекбокс карточки выбирал только главный заказ.
+function toggleOrderSelection(item) {
+  return toggleRowSelection(item, { target: { checked: !checks.selected.includes(orderIdentity(item)) } });
+}
 async function toggleRowSelection(item, event) {
   if (!isMain(item)) return checks.toggle(item);
   const select = event.target.checked;
@@ -148,7 +158,7 @@ function togglePageSelection() {
         <small>Клиент {{ kit.customer_id || "—" }} · главный заказ {{ main }}</small>
       </div>
       <div class="order-meta kit-meta">
-        <span class="kit-indicator" title="Возврат любого заказа комплекта возвращает в Sborka весь комплект через главный заказ">Комплект {{ size }}</span>
+        <span class="kit-indicator" :class="{ 'kit-indicator-short': kit.incomplete }" :title="indicatorTitle" :aria-label="indicatorTitle">Комплект {{ present }}/{{ size }}</span>
         <span v-if="kit.format">Формат <b>{{ kit.format }}</b></span>
         <span>В проверке <b>{{ kit.present ?? active }}</b></span>
         <span v-if="handedOff">Решено <b>{{ handedOff }}</b></span>
@@ -207,7 +217,7 @@ function togglePageSelection() {
           </div>
           <div v-if="openOrder && view.expandedId === idOf(item)" class="kit-full" tabindex="-1">
             <button type="button" class="kit-link kit-full-close" :aria-label="`Свернуть заказ ${item.order_id}`" @click="kits.expand(main, idOf(item))"><svg class="kit-toggle-icon flipped" viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 8 10 12.5 14.5 8" /></svg>Свернуть заказ</button>
-            <RunOrderCard :order="openOrder" :run-id="runId" :reasons="reasons" :open-kit-preview="openKitPreview" />
+            <RunOrderCard :order="openOrder" :run-id="runId" :reasons="reasons" :open-kit-preview="openKitPreview" :toggle-selection="toggleOrderSelection" />
           </div>
         </template>
         <div v-if="!items.length && !view.loading" class="kit-empty">Под фильтр ничего не попадает.</div>
