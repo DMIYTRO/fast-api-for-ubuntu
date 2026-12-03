@@ -891,6 +891,14 @@ class RunCoordinator:
                 update_counts=False,
                 envelope=ENVELOPE_PATCH,
             )
+            if (
+                order["status"] == "waiting_confirmation"
+                and run.get("status") == "waiting_confirmation"
+                and self._live_context(run) is not None
+            ):
+                # Вернули заказ, ждавший решения по коррекции: если он был последним,
+                # проверка завершается, иначе осталась бы «Нужно решение» навсегда.
+                self._settle_run_locked(run)
             self._changed.notify_all()
             return self.get_run(run_id)
 

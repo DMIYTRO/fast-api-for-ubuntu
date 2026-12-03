@@ -368,23 +368,23 @@ class KitReturnTests(_KitRunFixture, unittest.TestCase):
         self.assertNotIn(f"print:{SECOND}", Lifecycle.calls)
         self.assertEqual(self.orderinfo_calls, [])  # печать не ходит в Sborka за составом
 
-    def test_main_waiting_for_correction_gets_actionable_message(self):
-        """Комплект 26237111 (19.11): главный ждёт решения по коррекции TIFF."""
-        self.run["orders"][MAIN]["status"] = "waiting_confirmation"
+    def test_kit_waiting_for_correction_in_active_run_is_returned(self):
+        """Комплект 26321285 (03.12): заказы ждут решения по коррекции в идущей
+        проверке — возврат комплекта проходит без «Применить»/«Отклонить»."""
+        self.run["status"] = "waiting_confirmation"
+        for order_id in (MAIN, SECOND, THIRD):
+            self.run["orders"][order_id]["status"] = "waiting_confirmation"
+        with self.database.session_factory() as session, session.begin():
+            session.get(CheckRun, "run-1").status = "waiting_confirmation"
+            for row_id in (1, 2, 3):
+                session.get(OrderResult, row_id).status = "waiting_confirmation"
 
         items = self._reject(self._service(), SECOND)
 
-        self.assertEqual(self.sent, [])
+        self.assertEqual(self.sent, [(MAIN, "Низька роздільна здатність")])
         for order_id in (MAIN, SECOND, THIRD):
-            self.assertNotEqual(self._status(order_id), "returned_for_rework")
-        main = next(item for item in items if item["order_id"] == MAIN)
-        self.assertEqual(main["code"], "correction_pending")
-        self.assertIn("«Применить» или «Отклонить»", main["message"])
-        member = next(item for item in items if item["order_id"] == SECOND)
-        self.assertEqual(member["code"], "kit_main_failed")
-        self.assertIn(f"не удалось вернуть главный заказ {MAIN}", member["message"])
-        self.assertIn("ждёт решения по коррекции", member["message"])
-        self.assertNotIn("Sborka не подтвердила", member["message"])
+            self.assertEqual(self._status(order_id), "returned_for_rework")
+        self.assertEqual({item["status"] for item in items}, {"prepared"})
 
     def test_kit_with_main_stuck_waiting_in_finished_run_is_returned(self):
         """Проверка e1efbce1 упала, главный 26237111 остался «ждёт подтверждения» —
@@ -401,14 +401,17 @@ class KitReturnTests(_KitRunFixture, unittest.TestCase):
             self.assertEqual(self._status(order_id), "returned_for_rework")
         self.assertEqual({item["status"] for item in items}, {"prepared"})
 
-    def test_plain_order_waiting_for_correction_is_refused_clearly(self):
+    def test_plain_order_waiting_for_correction_in_active_run_is_returned(self):
+        self.run["status"] = "waiting_confirmation"
         self.run["orders"][PLAIN]["status"] = "waiting_confirmation"
+        with self.database.session_factory() as session, session.begin():
+            session.get(OrderResult, 4).status = "waiting_confirmation"
 
         (item,) = self._reject(self._service(), PLAIN)
 
-        self.assertEqual(self.sent, [])
-        self.assertEqual(item["code"], "correction_pending")
-        self.assertEqual(self._status(PLAIN), "waiting_confirmation")
+        self.assertEqual(self.sent, [(PLAIN, "Низька роздільна здатність")])
+        self.assertEqual(item["status"], "prepared")
+        self.assertEqual(self._status(PLAIN), "returned_for_rework")
 
 
 if __name__ == "__main__":

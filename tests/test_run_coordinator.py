@@ -272,6 +272,30 @@ class RunCoordinatorTests(unittest.TestCase):
         self.assertEqual(completed["orders"]["printed"]["status"], "accepted_for_print")
         self.assertEqual(completed["orders"]["returned"]["status"], "returned_for_rework")
 
+    def test_returning_waiting_orders_completes_the_run(self):
+        # Комплект 26321285 (03.12): заказы, ждущие решения по коррекции, вернули
+        # на доработку без «Применить»/«Отклонить» — проверка должна завершиться.
+        self.adapters["return-waiting"] = FakeAdapter(
+            [make_order("waits-1", waiting=True), make_order("waits-2", waiting=True), make_order("ready")]
+        )
+        run_id = self.submit("return-waiting")["id"]
+        self.coordinator.wait_for(run_id, {"waiting_confirmation"}, timeout=2)
+
+        self.coordinator.apply_file_transition(
+            run_id, "waits-1", status="returned_for_rework", source_paths={}, pdf_path=None, preview_paths=[]
+        )
+        self.assertEqual(self.coordinator.get_run(run_id)["status"], "waiting_confirmation")
+        self.coordinator.apply_file_transition(
+            run_id, "waits-2", status="returned_for_rework", source_paths={}, pdf_path=None, preview_paths=[]
+        )
+
+        run = self.coordinator.get_run(run_id)
+        self.assertEqual(run["status"], "completed")
+        self.assertEqual(run["processed_orders"], 3)
+        self.assertFalse(self.coordinator.has_unsettled_run())
+        with self.assertRaises(InvalidRunStateError):
+            self.coordinator.confirm_correction(run_id, "waits-1")
+
     def test_cancel_keeps_handed_off_orders(self):
         self.adapters["cancel-handoff"] = FakeAdapter(
             [make_order("waits", waiting=True), make_order("printed")]
