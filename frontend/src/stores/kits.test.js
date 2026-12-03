@@ -176,6 +176,24 @@ describe("kits store", () => {
     expect(checks.selectedKits).toEqual([{ main_id: MAIN, size: 130, selected: 125, head_id: "1005", comment: "" }]);
   });
 
+  it("selects the whole kit across pages when the main order is ticked, and clears it when unticked", async () => {
+    const { kits, checks } = await setupRun([summary({ active: 130, size: 130 })]);
+    const orders = Array.from({ length: 130 }, (_, index) => dto(1000 + index));
+    const members = orders.map((order, index) => member(Number(order.order_id), index + 1));
+    const kitOrders = fakeKitOrders(orders, members);
+    const other = dto(777);
+    checks.toggle(other);
+
+    expect(await kits.setKitSelection(MAIN, true)).toBe(130);
+    expect(kitOrders).toHaveBeenCalledWith("run-1", MAIN, { page: 2, page_size: 100, filter: "all" });
+    expect(checks.selected).toHaveLength(131);
+    expect(checks.selectedOrders).toHaveLength(131);
+
+    expect(await kits.setKitSelection(MAIN, false)).toBe(130);
+    expect(checks.selected).toEqual([orderIdentity(other)]);
+    expect(Object.keys(checks.selectedOrderSnapshots)).toEqual([orderIdentity(other)]);
+  });
+
   it("returns the whole kit through checks.act with the main order first", async () => {
     const { kits, checks } = await setupRun();
     fakeKitOrders(MEMBERS.map((item) => dto(item.order_id, { status: item.status })), MEMBERS);

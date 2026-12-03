@@ -273,6 +273,34 @@ export const useKitsStore = defineStore("kits", {
       });
     },
     /**
+     * Чекбокс главного заказа выбирает (или снимает) весь комплект, а не только строки открытой
+     * страницы: печать и возврат главного в Sborka всё равно затрагивают весь комплект.
+     * Выбор главного ставится сразу, остальные заказы подгружаются по страницам (page_size 100).
+     */
+    async setKitSelection(mainId, select) {
+      const checks = useChecksStore();
+      const main = String(mainId);
+      const runId = this.runId;
+      if (!select) {
+        const members = await this.ensureMembers(main);
+        if (runId !== this.runId) return 0;
+        const ids = new Set(members.map(orderIdentity));
+        checks.selected = checks.selected.filter((id) => !ids.has(id));
+        for (const id of ids) delete checks.selectedOrderSnapshots[id];
+        return ids.size;
+      }
+      const orders = await this.loadAllMembers(main);
+      if (runId !== this.runId) return 0;
+      const chosen = [];
+      for (const order of orders) {
+        const id = orderIdentity(order);
+        chosen.push(id);
+        checks.selectedOrderSnapshots[id] = order;
+      }
+      checks.selected = [...new Set([...checks.selected, ...chosen])];
+      return chosen.length;
+    },
+    /**
      * Выбрать заказы комплекта для печати/возврата через общий ActionBar (checks.act):
      * печать — только готовые к печати (зелёные и жёлтые), возврат — все активные.
      */

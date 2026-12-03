@@ -120,6 +120,17 @@ function onRowClick(event, item) {
   if (event.target.closest("button, input, a, label")) return;
   kits.expand(main.value, idOf(item));
 }
+// Главный заказ тянет за собой весь комплект (все страницы), остальные переключаются по одному.
+async function toggleRowSelection(item, event) {
+  if (!isMain(item)) return checks.toggle(item);
+  const select = event.target.checked;
+  if (select !== checks.selected.includes(orderIdentity(item))) checks.toggle(item);
+  try {
+    await kits.setKitSelection(main.value, select);
+  } catch {
+    view.value.note = { kind: "bad", text: "Не удалось выбрать весь комплект. Попробуйте ещё раз." };
+  }
+}
 function togglePageSelection() {
   const select = !allPageSelected.value;
   for (const item of items.value) {
@@ -181,7 +192,7 @@ function togglePageSelection() {
         </div>
         <template v-for="item in items" :key="idOf(item)">
           <div class="kit-row" :class="rowClass(item)" :data-order="idOf(item)" :aria-expanded="view.expandedId === idOf(item)" @click="onRowClick($event, item)">
-            <input type="checkbox" :checked="checks.selected.includes(orderIdentity(item))" :aria-label="`Выбрать заказ ${item.order_id}`" @change="checks.toggle(item)">
+            <input type="checkbox" :checked="checks.selected.includes(orderIdentity(item))" :aria-label="`Выбрать заказ ${item.order_id}`" @change="toggleRowSelection(item, $event)">
             <span class="kit-pos"><i class="kit-dot" aria-hidden="true"></i>{{ positionOf(item) ?? "—" }}/{{ size }}</span>
             <span class="kit-thumbs">
               <template v-for="thumb in orderThumbnails(item)" :key="thumb.side">

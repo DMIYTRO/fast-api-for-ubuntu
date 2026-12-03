@@ -340,6 +340,33 @@ describe("KitCard", () => {
     expect(host.querySelector(".kit-comment-count").textContent).toBe("назначено 0 из 3");
   });
 
+  it("ticking the main order selects the whole kit, not only the shown page; other rows tick alone", async () => {
+    const { checks } = await mount();
+    const orders = Array.from({ length: 45 }, (_, index) => dto(26234881 + index));
+    const members = orders.map((order, index) => member(order.order_id, index + 1));
+    api.kitOrders.mockImplementation(async (_run, _main, { page, page_size }) => ({
+      items: orders.slice((page - 1) * page_size, page * page_size).map((order) => ({ ...order })),
+      members, page, total: orders.length, total_pages: Math.ceil(orders.length / page_size),
+    }));
+    button("Показать заказы").click();
+    await settle();
+    const box = (id) => host.querySelector(`input[aria-label="Выбрать заказ ${id}"]`);
+
+    box(26234882).click();
+    await settle();
+    expect(checks.selected).toEqual(["aggregate:36056:26234882"]);
+    box(26234882).click();
+
+    box(MAIN).click();
+    await settle();
+    expect(checks.selected).toHaveLength(45);
+    expect(box(MAIN).checked).toBe(true);
+
+    box(MAIN).click();
+    await settle();
+    expect(checks.selected).toEqual([]);
+  });
+
   it("delegates print and return of the kit to the dashboard", async () => {
     const { events } = await mount();
     button("В печать").click();
