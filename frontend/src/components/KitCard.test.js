@@ -79,11 +79,11 @@ describe("KitCard", () => {
 
   it("shows an incomplete badge with the missing order numbers", async () => {
     await mount();
-    const badge = host.querySelector(".kit-incomplete");
-    expect(badge.textContent).toBe("Неполный: 3/5");
-    const indicator = host.querySelector(".kit-indicator");
-    expect(indicator.textContent).toBe("Комплект 3/5");
-    expect(indicator.classList.contains("kit-indicator-short")).toBe(true);
+    expect(host.querySelector(".kit-incomplete")).toBeNull(); // без второго значка
+    const badge = host.querySelector(".kit-indicator");
+    expect(badge.tagName).toBe("BUTTON");
+    expect(badge.textContent).toBe("Комплект 3/5");
+    expect(badge.classList.contains("kit-indicator-short")).toBe(true);
     expect(badge.title).toContain("26234884, 26234885");
     badge.click();
     await nextTick();
@@ -402,6 +402,6 @@ describe("KitCard", () => {
   it("disables kit print when no order is ready", async () => {
     await mount(summary({ counts: { error: 3 }, incomplete: false }));
     expect(button("В печать").disabled).toBe(true);
-    expect(host.querySelector(".kit-incomplete")).toBeNull();
+    expect(host.querySelector(".kit-indicator").tagName).toBe("SPAN");
   });
 });

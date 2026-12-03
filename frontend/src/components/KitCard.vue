@@ -37,7 +37,7 @@ const active = computed(() => Number(kit.value.active) || 0);
 // Фактически в проверке / ожидается по Sborka (sets_array).
 const present = computed(() => Number(kit.value.present ?? active.value) || 0);
 const indicatorTitle = computed(() => `В проверке ${present.value} из ${size.value} заказов комплекта. `
-  + (kit.value.incomplete ? "Комплект неполный — в печать не отправляется. " : "")
+  + (kit.value.incomplete ? `${missingTitle.value}. Нажмите, чтобы показать список. ` : "")
   + "Печать и возврат главного заказа Sborka применяет ко всему комплекту.");
 const missingIds = computed(() => (kit.value.missing_ids || []).map(String));
 const missingTitle = computed(() => `Нет в этой проверке: ${missingIds.value.join(", ") || "—"}`);
@@ -158,11 +158,11 @@ function togglePageSelection() {
         <small>Клиент {{ kit.customer_id || "—" }} · главный заказ {{ main }}</small>
       </div>
       <div class="order-meta kit-meta">
-        <span class="kit-indicator" :class="{ 'kit-indicator-short': kit.incomplete }" :title="indicatorTitle" :aria-label="indicatorTitle">Комплект {{ present }}/{{ size }}</span>
+        <button v-if="kit.incomplete" type="button" class="kit-indicator kit-indicator-short" :title="indicatorTitle" :aria-label="indicatorTitle" :aria-expanded="showMissing" @click="showMissing = !showMissing">Комплект {{ present }}/{{ size }}</button>
+        <span v-else class="kit-indicator" :title="indicatorTitle" :aria-label="indicatorTitle">Комплект {{ present }}/{{ size }}</span>
         <span v-if="kit.format">Формат <b>{{ kit.format }}</b></span>
         <span>В проверке <b>{{ kit.present ?? active }}</b></span>
         <span v-if="handedOff">Решено <b>{{ handedOff }}</b></span>
-        <button v-if="kit.incomplete" type="button" class="kit-incomplete" :title="missingTitle" :aria-expanded="showMissing" @click="showMissing = !showMissing">Неполный: {{ kit.present }}/{{ size }}</button>
       </div>
       <div class="order-head-actions">
         <button type="button" class="button danger small" @click="emit('kit-action', 'reject', main)">Вернуть комплект</button>
@@ -249,7 +249,7 @@ function togglePageSelection() {
 .kit-meta{align-items:center}
 .kit-row{scroll-margin-top:84px}
 .kit-full:focus{outline:none}
-.kit-incomplete{border:1px solid var(--amber-line);border-radius:99px;background:var(--amber-bg);color:var(--amber-ink);padding:2px 8px;font:inherit;font-size:11px;font-weight:800;cursor:pointer}
+button.kit-indicator{font:inherit;font-size:11px;font-weight:800;line-height:1;cursor:pointer}
 .kit-missing{padding:8px 18px;border-bottom:1px solid var(--line);background:var(--amber-bg);color:var(--amber-ink);font-size:12px;overflow-wrap:anywhere}
 .kit-summary{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:9px 18px;background:var(--surface-2)}
 .kit-chips{display:flex;flex-wrap:wrap;gap:4px}
