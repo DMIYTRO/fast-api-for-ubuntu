@@ -351,6 +351,23 @@ def prepare_return_preview_name(
             ):
                 _add_candidate(candidates, locked, item)
 
+    # Заказ без построенного превью (ждал решения по коррекции, комплект 26321285,
+    # 03.12): превью для Sborka рисуется прямо из растрового исходника клиента.
+    if not candidates or (
+        {"face", "back"}.issubset(sides)
+        and not all(_find_candidate(candidates, sides[side]) for side in ("face", "back"))
+    ):
+        # Под ожидаемым именем стороны — только для коллажа (face+back или пустой
+        # лист вместо недостающей стороны); одиночное превью идёт под своим именем,
+        # по нему его находит загрузка из Previews/Return.
+        collage = len(sides) == 2 or _missing_duplex_side(normalized_files, sides) is not None
+        for side, path in _source_previews(order_id, input_path, normalized_files).items():
+            if collage and side in sides:
+                if _find_candidate(candidates, sides[side]) is None:
+                    candidates[sides[side]] = path
+            else:
+                _add_candidate(candidates, locked, path)
+
     missing_side = _missing_duplex_side(normalized_files, sides)
     if missing_side is not None:
         present_side = "back" if missing_side == "face" else "face"
@@ -416,6 +433,59 @@ def prepare_return_preview_name(
         input_path=input_path,
         preview_paths=ordered,
     ).name
+
+
+#: Растровые исходники, из которых ImageMagick рисует превью возврата.
+SOURCE_PREVIEW_SUFFIXES = (".tif", ".tiff", ".jpg", ".jpeg", ".png")
+
+
+def create_source_preview(order_id: str, *, input_path: Path, source: Path) -> Path:
+    """Превью исходного растра клиента для возврата: исходник не меняется.
+
+    Пишется в ``Previews/Return/<имя исходника>_source-preview.<ext>``; цвет
+    переводится в sRGB только в этой картинке (её смотрит клиент в Sborka).
+    """
+    normalized_order_id = str(order_id).strip()
+    if not normalized_order_id or Path(normalized_order_id).name != normalized_order_id:
+        raise ValueError("Номер заказа не должен быть пустым или содержать путь.")
+    magick = shutil.which("magick")
+    if not magick:
+        raise ReturnPreviewCollageError("Не найдена утилита ImageMagick (`magick`).")
+    output_dir = Path(input_path) / RETURN_PREVIEWS_RELATIVE_PATH
+    output_dir.mkdir(parents=True, exist_ok=True)
+    resolved_format = normalize_preview_format(None)
+    output_path = output_dir / f"{source.stem}_source-preview{preview_extension(resolved_format)}"
+    output_options = jpeg_output_arguments() if resolved_format == "jpeg" else []
+    command = [
+        magick, f"{source}[0]", "-auto-orient",
+        "-background", "white", "-alpha", "remove", "-alpha", "off",
+        "-colorspace", "sRGB", "-resize", "1600x1600>",
+        *output_options, str(output_path),
+    ]
+    try:
+        run_command(command, check=True, capture_output=True)
+    except (ExternalToolError, OSError, subprocess.CalledProcessError) as exc:
+        raise ReturnPreviewCollageError(
+            f"Не удалось построить превью исходника {source.name} для заказа №{normalized_order_id}."
+        ) from exc
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise ReturnPreviewCollageError(f"ImageMagick не создал превью исходника: {output_path}")
+    return output_path
+
+
+def _source_previews(order_id: str, input_path: Path, files: list[dict]) -> dict[str, Path]:
+    """Превью растровых исходников по сторонам (``face``/``back``, иначе имя файла)."""
+    result: dict[str, Path] = {}
+    for item in files:
+        source = Path(str(item.get("path") or ""))
+        if source.suffix.lower() not in SOURCE_PREVIEW_SUFFIXES or not source.is_file():
+            continue
+        parsed = item.get("parsed") or {}
+        side = str(parsed.get("side") or item.get("side") or "").lower() or source.name
+        if side in result:
+            continue
+        result[side] = create_source_preview(order_id, input_path=input_path, source=source)
+    return result
 
 
 def _missing_duplex_side(files: list[dict], sides: dict[str, str]) -> str | None:

@@ -401,6 +401,17 @@ class KitReturnTests(_KitRunFixture, unittest.TestCase):
             self.assertEqual(self._status(order_id), "returned_for_rework")
         self.assertEqual({item["status"] for item in items}, {"prepared"})
 
+    def test_kit_return_builds_return_preview_only_for_main(self):
+        """Превью для Sborka нужно только главному заказу комплекта."""
+        from unittest import mock
+
+        with mock.patch(
+            "services.order_workflow.prepare_return_preview_name", return_value=""
+        ) as prepare_preview:
+            self._reject(self._service(), SECOND)
+
+        self.assertEqual([call.args[0] for call in prepare_preview.call_args_list], [MAIN])
+
     def test_plain_order_waiting_for_correction_in_active_run_is_returned(self):
         self.run["status"] = "waiting_confirmation"
         self.run["orders"][PLAIN]["status"] = "waiting_confirmation"

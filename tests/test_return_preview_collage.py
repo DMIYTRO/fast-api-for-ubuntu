@@ -425,3 +425,51 @@ class MissingSideReturnPreviewTests(unittest.TestCase):
             files=[{"path": "/input/order-face.pdf", "parsed": {"side": "face", "back_colors": 0}}],
         )
         self.assertEqual(result, "order-face_preview.png")
+
+
+@unittest.skipUnless(shutil.which("magick"), "ImageMagick is required")
+class SourcePreviewFallbackTests(unittest.TestCase):
+    """Комплект 26321285 (03.12): главный заказ ждал решения по коррекции, превью
+    ещё не было — для возврата в Sborka оно рисуется из исходного TIFF."""
+
+    def test_order_without_previews_gets_preview_from_raster_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            input_path = Path(temporary_directory)
+            source = input_path / "05_NP(K)_(90x50)_4-0_(33342-26321285)_offset_1-face_1.tif"
+            subprocess.run(
+                [shutil.which("magick"), "-size", "300x200", "xc:red", "-colorspace", "CMYK", str(source)],
+                check=True,
+            )
+            before = source.read_bytes()
+
+            name = prepare_return_preview_name(
+                "26321285",
+                input_path=input_path,
+                preview_paths=[],
+                files=[{"path": str(source), "parsed": {"side": "", "back_colors": 0}}],
+            )
+
+            preview = input_path / RETURN_PREVIEWS_RELATIVE_PATH / name
+            self.assertTrue(preview.is_file(), name)
+            self.assertIn("_source-preview", name)
+            self.assertEqual(source.read_bytes(), before)  # исходник не тронут
+
+    def test_two_sided_order_without_previews_gets_collage_from_sources(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            input_path = Path(temporary_directory)
+            face = input_path / "art-face.tif"
+            back = input_path / "art-back.tif"
+            for path, color in ((face, "red"), (back, "blue")):
+                subprocess.run([shutil.which("magick"), "-size", "300x200", f"xc:{color}", str(path)], check=True)
+
+            name = prepare_return_preview_name(
+                "1002",
+                input_path=input_path,
+                files=[
+                    {"path": str(face), "parsed": {"side": "face", "back_colors": 4}},
+                    {"path": str(back), "parsed": {"side": "back", "back_colors": 4}},
+                ],
+            )
+
+            self.assertTrue(name.startswith("1002_return-preview"))
+            self.assertTrue((input_path / RETURN_PREVIEWS_RELATIVE_PATH / name).is_file())
