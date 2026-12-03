@@ -417,7 +417,16 @@ def prepare_return_preview_name(
         ).name
 
     if len(candidates) == 1:
-        return next(iter(candidates))
+        name, path = next(iter(candidates.items()))
+        if name != path.name:
+            # Картинка сведённых слоёв стоит под именем обычного превью, которого
+            # нет на диске (заказ 26321058, 03.12): загрузка ищет файл по имени
+            # в Previews/Return, поэтому кладём туда копию под её собственным именем.
+            output_dir = Path(input_path) / RETURN_PREVIEWS_RELATIVE_PATH
+            output_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, output_dir / path.name)
+            return path.name
+        return name
     if not candidates:
         # Some legacy/one-sided actions are allowed to return without an
         # attached preview. Keep that behavior when no face/back sides were

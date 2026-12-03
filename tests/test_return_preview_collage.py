@@ -473,3 +473,29 @@ class SourcePreviewFallbackTests(unittest.TestCase):
 
             self.assertTrue(name.startswith("1002_return-preview"))
             self.assertTrue((input_path / RETURN_PREVIEWS_RELATIVE_PATH / name).is_file())
+
+
+@unittest.skipUnless(shutil.which("magick"), "ImageMagick is required")
+class LayeredSingleSideReturnTests(unittest.TestCase):
+    def test_single_layered_side_is_uploaded_under_its_own_name(self) -> None:
+        """Заказ 26321058 (03.12): одна сторона, слоёный TIFF, обычного превью нет —
+        в Sborka уходит картинка сведённых слоёв, и загрузка находит её в Return."""
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            input_path = Path(temporary_directory)
+            composite = input_path / "Previews" / "art-face_layered-composite.png"
+            composite.parent.mkdir(parents=True)
+            _make_image(composite, "300x200", "red")
+
+            name = prepare_return_preview_name(
+                "26321058",
+                input_path=input_path,
+                preview_paths=[str(input_path / "Previews" / "art-face_preview.png")],
+                files=[{
+                    "path": str(input_path / "art-face.tif"),
+                    "parsed": {"side": "face", "back_colors": 0},
+                    "has_unflattened_layers": True,
+                }],
+            )
+
+            self.assertEqual(name, composite.name)
+            self.assertTrue((input_path / RETURN_PREVIEWS_RELATIVE_PATH / name).is_file())

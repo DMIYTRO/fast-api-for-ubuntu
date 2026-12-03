@@ -351,6 +351,11 @@ def generate_preview(
 
     overlay = FoldOverlay.from_value(fold_overlay)
     output_options = jpeg_output_arguments(jpeg_quality) if output_format == "jpeg" else []
+    if Path(input_path).suffix.lower() in (".tif", ".tiff") and not input_path.endswith("]"):
+        # Слоёный TIFF Photoshop ImageMagick читает как кадр на слой и пишет
+        # «_preview-0 … -19» вместо одного превью (заказ 26321058, 03.12): берём
+        # только первый кадр — сведённое изображение.
+        input_path = f"{input_path}[0]"
     work_root = preview_work_dir(Path(output_preview_path))
     with tempfile.TemporaryDirectory(prefix="magick-preview_", dir=work_root) as temp_scratch:
         env = _magick_env(Path(temp_scratch))
