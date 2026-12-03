@@ -61,29 +61,31 @@ describe("OrderCard source download", () => {
     expect(links[0].getAttribute("aria-label")).toBe("Открыть PDF заказа");
   });
 
-  it("opens a menu with every file under its own name when there are several", async () => {
+  it("downloads one ZIP of the order when there are several files", () => {
     const host = mount({
-      order_id: "4", status: "passed", pdf_url: "/api/orders/4/pdf?run_id=run-1",
+      order_id: "4", aggregate_id: "36056:4", status: "passed", pdf_url: "/api/orders/4/pdf?run_id=run-1",
       files: [file("21", "order_back.tif", "back"), file("20", "order_face.tif", "face")],
     });
 
-    const button = host.querySelector("button.order-source-link");
-    expect(button.getAttribute("aria-label")).toBe("Скачать исходные файлы (2)");
-    expect(host.querySelector(".source-menu-list")).toBeNull();
+    expect(host.querySelector("button.order-source-link")).toBeNull();
+    const link = host.querySelector("a.order-source-link");
+    expect(link.getAttribute("href")).toBe("/api/checks/run-1/orders/36056%3A4/sources.zip");
+    expect(link.getAttribute("download")).toBe("4.zip");
+    expect(link.getAttribute("aria-label")).toBe("Скачать архив исходных файлов");
+    expect(link.getAttribute("title")).toContain("(2)");
+  });
 
-    button.click();
-    await nextTick();
-    const items = [...host.querySelectorAll(".source-menu-list a")];
-    expect(items.map((a) => a.getAttribute("href"))).toEqual([
-      "/api/files/21/source?download=1", "/api/files/20/source?download=1",
-    ]);
-    expect(items.map((a) => a.getAttribute("download"))).toEqual(["order_back.tif", "order_face.tif"]);
-    expect(items[0].textContent).toContain("Оборот");
-    expect(items[1].textContent).toContain("Лицо");
+  it("names the ZIP of a kit order after the main order, even for one file", () => {
+    const host = mount({
+      order_id: "26234883", status: "passed",
+      kit: { main_id: "26234881", member_ids: ["26234881", "26234882", "26234883"], position: 3, size: 3 },
+      files: [file("40", "26234883_face.pdf", "face")],
+    });
 
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
-    await nextTick();
-    expect(host.querySelector(".source-menu-list")).toBeNull();
+    const link = host.querySelector("a.order-source-link");
+    expect(link.getAttribute("href")).toBe("/api/checks/run-1/orders/26234883/sources.zip");
+    expect(link.getAttribute("download")).toBe("26234881.zip");
+    expect(link.getAttribute("title")).toContain("26234881");
   });
 
   it("shows the download icon even when the order has no built PDF", () => {

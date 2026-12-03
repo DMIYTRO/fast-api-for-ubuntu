@@ -1,3 +1,5 @@
+import io
+import zipfile
 import tempfile
 import unittest
 import os
@@ -304,6 +306,36 @@ class ControlPanelTests(unittest.TestCase):
         self.assertEqual(
             self.client.get(f"{file_result['source_url']}?download=1").status_code, 401
         )
+
+    def test_sources_zip_streams_the_order_files_named_after_the_order(self):
+        self.adapter_type = OneOrderAdapter
+        self.login()
+        response = self.client.post(
+            "/api/checks",
+            json={"input_path": str(self.root), "direction": "digital",
+                  "create_pdfs": True, "generate_previews": True,
+                  "copy_failures": False},
+        )
+        run_id = response.json()["id"]
+        self.client.app.state.coordinator.wait_for(run_id, timeout=2)
+        order = self.client.get(f"/api/checks/{run_id}/orders").json()["items"][0]
+
+        url = f"/api/checks/{run_id}/orders/{order['aggregate_id']}/sources.zip"
+        archive = self.client.get(url)
+        self.assertEqual(archive.status_code, 200)
+        self.assertEqual(archive.headers["content-type"], "application/zip")
+        self.assertIn(
+            f"filename*=UTF-8''{order['order_id']}.zip", archive.headers["content-disposition"]
+        )
+        with zipfile.ZipFile(io.BytesIO(archive.content)) as bundle:
+            self.assertEqual(bundle.namelist(), ["sample-face.jpg"])
+            self.assertEqual(bundle.read("sample-face.jpg"), b"source-image")
+
+        missing = self.client.get(f"/api/checks/{run_id}/orders/no-such-order/sources.zip")
+        self.assertEqual(missing.status_code, 404)
+
+        self.client.post("/api/auth/logout")
+        self.assertEqual(self.client.get(url).status_code, 401)
 
     def test_source_download_name_prefers_client_name_and_keeps_cyrillic(self):
         item = {"name": "26306361 макет (face).pdf", "path": "/x/Processed/other (2).pdf"}

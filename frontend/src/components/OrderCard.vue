@@ -53,35 +53,30 @@ const files = computed(() => (props.order.files || props.order.file_results || [
 const sourceFixFiles = computed(() => (props.order.pdf_path || props.order.pdf_url ? [] : files.value.filter((file) => file.callas_fixable && file.callas_fix_file_id)));
 const face = computed(() => files.value.find((file) => String(file.side || file.parsed?.side).toLowerCase() === "face") || files.value[0]);
 const back = computed(() => files.value.find((file) => String(file.side || file.parsed?.side).toLowerCase() === "back"));
-// Скачивание исходных файлов клиента: один файл — прямая ссылка, несколько (лицо/оборот) — меню.
-const SOURCE_SIDE_LABELS = { face: "Лицо", back: "Оборот" };
+// Скачивание исходных файлов клиента: один файл — прямая ссылка; несколько файлов (лицо/оборот)
+// или заказ комплекта — один ZIP (комплект — с именем главного заказа, у каждого заказа своя папка).
 const sourceDownloads = computed(() => files.value
   .filter((file) => file.id || file.source_url)
   .map((file) => {
     const base = file.source_url || `/api/files/${file.id}/source`;
-    const side = String(file.side || file.parsed?.side || "").toLowerCase();
     return {
       key: file.id || file.filename || file.name,
       name: file.filename || file.name || "файл",
-      side: SOURCE_SIDE_LABELS[side] || "",
       href: `${base}${base.includes("?") ? "&" : "?"}download=1`,
     };
   }));
-const sourceMenuOpen = ref(false);
-const sourceMenuRoot = ref(null);
-const closeSourceMenu = () => { sourceMenuOpen.value = false; };
-const onSourceMenuPointer = (event) => { if (!sourceMenuRoot.value?.contains(event.target)) closeSourceMenu(); };
-const onSourceMenuKey = (event) => { if (event.key === "Escape") closeSourceMenu(); };
-watch(sourceMenuOpen, (open) => {
-  if (typeof document === "undefined") return;
-  const method = open ? "addEventListener" : "removeEventListener";
-  document[method]("pointerdown", onSourceMenuPointer);
-  document[method]("keydown", onSourceMenuKey);
-});
-onBeforeUnmount(() => {
-  if (typeof document === "undefined") return;
-  document.removeEventListener("pointerdown", onSourceMenuPointer);
-  document.removeEventListener("keydown", onSourceMenuKey);
+const sourceArchive = computed(() => {
+  if (!props.runId || !sourceDownloads.value.length) return null;
+  const inKit = Number(props.order.kit?.size) > 1 && Boolean(props.order.kit?.main_id);
+  if (sourceDownloads.value.length < 2 && !inKit) return null;
+  const name = inKit ? props.order.kit.main_id : (props.order.order_id ?? id.value);
+  return {
+    href: `/api/checks/${encodeURIComponent(props.runId)}/orders/${encodeURIComponent(String(actionId.value))}/sources.zip`,
+    name: `${name}.zip`,
+    title: inKit
+      ? `Скачать архив комплекта ${props.order.kit.main_id} (исходные файлы всех заказов комплекта в запуске)`
+      : `Скачать архив исходных файлов (${sourceDownloads.value.length})`,
+  };
 });
 const parsed = computed(() => face.value?.parsed || {});
 const flattenedTiffs = computed(() => files.value.filter((file) => file.tiff_flattened));
@@ -571,7 +566,21 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
           </svg>
         </a>
         <a
-          v-if="sourceDownloads.length === 1"
+          v-if="sourceArchive"
+          class="order-pdf-link order-source-link"
+          :href="sourceArchive.href"
+          :download="sourceArchive.name"
+          aria-label="Скачать архив исходных файлов"
+          :title="sourceArchive.title"
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 2h10l6 6v14H4zM14 2v6h6" />
+            <path d="M12 11v7m-3-3 3 3 3-3" />
+          </svg>
+        </a>
+        <a
+          v-else-if="sourceDownloads.length === 1"
           class="order-pdf-link order-source-link"
           :href="sourceDownloads[0].href"
           :download="sourceDownloads[0].name"
@@ -584,31 +593,6 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
             <path d="M12 11v7m-3-3 3 3 3-3" />
           </svg>
         </a>
-        <span v-else-if="sourceDownloads.length > 1" ref="sourceMenuRoot" class="source-menu">
-          <button
-            type="button"
-            class="order-pdf-link order-source-link"
-            :aria-label="`Скачать исходные файлы (${sourceDownloads.length})`"
-            :title="`Скачать исходные файлы (${sourceDownloads.length})`"
-            aria-haspopup="true"
-            :aria-expanded="sourceMenuOpen"
-            @click="sourceMenuOpen = !sourceMenuOpen"
-          >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M4 2h10l6 6v14H4zM14 2v6h6" />
-              <path d="M12 11v7m-3-3 3 3 3-3" />
-            </svg>
-          </button>
-          <ul v-if="sourceMenuOpen" class="source-menu-list" role="menu">
-            <li v-for="item in sourceDownloads" :key="item.key" role="none">
-              <a :href="item.href" :download="item.name" role="menuitem" :title="item.name" @click="closeSourceMenu">
-                <span v-if="item.side" class="source-menu-side">{{ item.side }}</span>
-                <span class="source-menu-name">{{ item.name }}</span>
-              </a>
-            </li>
-          </ul>
-        </span>
       </nav>
     </footer>
   </article>
@@ -626,62 +610,5 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
 .order-pdf-link:hover,
 .order-pdf-link:focus-visible {
   background: var(--surface-2);
-}
-
-button.order-pdf-link {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--brand-ink);
-  cursor: pointer;
-}
-
-.source-menu {
-  position: relative;
-  display: inline-flex;
-}
-
-.source-menu-list {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 6px);
-  z-index: 6;
-  min-width: 220px;
-  max-width: min(420px, 80vw);
-  margin: 0;
-  padding: 4px;
-  list-style: none;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: var(--shadow);
-}
-
-.source-menu-list a {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 7px 9px;
-  border-radius: 6px;
-  font-size: 11px;
-}
-
-.source-menu-list a:hover,
-.source-menu-list a:focus-visible {
-  background: var(--surface-2);
-}
-
-.source-menu-side {
-  flex: none;
-  min-width: 52px;
-  font-weight: 700;
-  color: var(--ink-2);
-}
-
-.source-menu-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 </style>

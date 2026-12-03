@@ -37,6 +37,7 @@ from server.callas_fix_routes import create_callas_fix_router
 from server.customer_preview_routes import create_customer_preview_router
 from server.fold_routes import create_fold_router
 from server.kit_routes import create_kit_router, resolve_kit_groups
+from server.source_archive_routes import create_source_archive_router
 from server.lowres_preview_routes import create_lowres_preview_router
 from server.order_fetch_routes import create_order_fetch_router
 from server.database import Database, configure_database, get_db, upgrade_database
@@ -416,6 +417,14 @@ def _safe_result_path(run: dict[str, Any], raw_path: str | None) -> Path:
     if not _is_inside(target, root) or not target.is_file():
         raise APIError(404, "file_not_found", "Файл не найден.")
     return target
+
+
+def _existing_source_path(run: dict[str, Any], item: dict[str, Any]) -> Path | None:
+    """Файл клиента внутри входной папки запуска или ``None`` (нет на диске, вне папки)."""
+    try:
+        return _safe_result_path(run, item.get("path"))
+    except APIError:
+        return None
 
 
 def _order_pdf_filename(order: dict[str, Any], target: Path) -> str:
@@ -1486,6 +1495,14 @@ def create_app(
     )
     application.include_router(
         create_kit_router(protected=protected, decorate_orders=_orders_from_run)
+    )
+    application.include_router(
+        create_source_archive_router(
+            protected=protected,
+            resolve_order=_lowres_preview_order,
+            resolve_file=_existing_source_path,
+            download_name=_source_download_name,
+        )
     )
     application.include_router(
         create_order_fetch_router(
