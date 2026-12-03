@@ -25,7 +25,7 @@ logger = logging.getLogger("image_magic.order_kits")
 #: Сколько запусков держать в кэше состава комплектов.
 _CACHE_RUNS = 32
 #: Номер заказа и позиция в комплекте в имени файла: «…(36056-26234883)_3.pdf» — 3-й заказ.
-_KIT_POSITION_RE = re.compile(r"\((\d+)-(\d+)\)_(\d+)(?=$|[_.\-])")
+_KIT_POSITION_RE = re.compile(r"\((\d+)-(\d+)\)(?:_[A-Za-z]+\d*)*_(\d+)(?=$|[_.\-])")
 
 
 def candidate_main_ids(order: Mapping[str, Any]) -> set[str]:
