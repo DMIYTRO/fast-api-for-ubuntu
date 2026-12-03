@@ -2,8 +2,9 @@
 
 Заказ с несколькими файлами (лицо + оборот) скачивается одним архивом. Заказ комплекта
 Sborka — архивом всего комплекта (его заказы, которые есть в запуске) с именем главного
-заказа: ``<главный>.zip``; внутри у каждого заказа своя папка ``<номер заказа>/`` с файлами
-под именами клиента. Одиночный заказ — ``<номер заказа>.zip`` без папок.
+заказа: ``<главный>.zip``. Все файлы лежат в корне архива, без подпапок, под именами клиента
+(в них уже есть номер заказа); совпавшие имена получают « (2)». Одиночный заказ —
+``<номер заказа>.zip``.
 
 Файлы не пережимаются (макеты уже сжаты) и отдаются потоком: архив комплекта может быть
 в гигабайты, на диск он не пишется. Чистая логика без HTTP — транспорт в
@@ -87,23 +88,21 @@ def plan_source_archive(
     """Что класть в архив для ``order``. ``resolve_file`` — путь файла или ``None``, если его нет."""
     kit = _order_kit(order, kits)
     orders = _kit_orders(run_orders, kit, order) if kit else [order]
-    nested = len(orders) > 1
     if kit:
         name = _safe_part(kit["main_id"], "kit")
     else:
         name = _safe_part(order.get("order_id") or order.get("id"), "order")
     entries: list[tuple[Path, str]] = []
     seen_files: set[Path] = set()
+    taken: set[str] = set()
     for member in orders:
-        folder = _safe_part(member.get("order_id") or member.get("id"), "order") if nested else ""
-        taken: set[str] = set()
         for item in member.get("files") or member.get("file_results") or []:
             path = resolve_file(item)
             if path is None or path in seen_files:
                 continue
             seen_files.add(path)
             file_name = _unique(_safe_part(download_name(item, path), path.name), taken)
-            entries.append((path, f"{folder}/{file_name}" if folder else file_name))
+            entries.append((path, file_name))
     return ArchivePlan(name=f"{name}.zip", entries=entries)
 
 

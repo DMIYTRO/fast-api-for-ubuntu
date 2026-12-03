@@ -54,7 +54,7 @@ const sourceFixFiles = computed(() => (props.order.pdf_path || props.order.pdf_u
 const face = computed(() => files.value.find((file) => String(file.side || file.parsed?.side).toLowerCase() === "face") || files.value[0]);
 const back = computed(() => files.value.find((file) => String(file.side || file.parsed?.side).toLowerCase() === "back"));
 // Скачивание исходных файлов клиента: один файл — прямая ссылка; несколько файлов (лицо/оборот)
-// или заказ комплекта — один ZIP (комплект — с именем главного заказа, у каждого заказа своя папка).
+// или заказ комплекта — один ZIP (комплект — с именем главного заказа, все файлы в одной папке).
 const sourceDownloads = computed(() => files.value
   .filter((file) => file.id || file.source_url)
   .map((file) => {

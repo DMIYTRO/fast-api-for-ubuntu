@@ -34,7 +34,7 @@ def test_single_order_archive_is_named_after_the_order_and_flat():
     assert [arc for _path, arc in plan.entries] == ["a-face.pdf", "a-back.pdf"]
 
 
-def test_kit_archive_is_named_after_main_order_with_a_folder_per_order():
+def test_kit_archive_is_named_after_main_order_and_has_no_subfolders():
     main = _order("26234881", ["m.pdf"], kit={**KIT, "position": 1})
     second = _order("26234882", ["s-face.pdf", "s-back.pdf"], kit={**KIT, "position": 2})
     third = _order("26234883", ["t.pdf"], kit={**KIT, "position": 3})
@@ -42,7 +42,7 @@ def test_kit_archive_is_named_after_main_order_with_a_folder_per_order():
     plan = _plan([third, other, second, main], second)
     assert plan.name == "26234881.zip"
     assert [arc for _path, arc in plan.entries] == [
-        "26234881/m.pdf", "26234882/s-face.pdf", "26234882/s-back.pdf", "26234883/t.pdf",
+        "m.pdf", "s-face.pdf", "s-back.pdf", "t.pdf",
     ]
 
 
@@ -53,8 +53,15 @@ def test_kit_resolved_live_and_other_customer_orders_are_left_out():
         [current, same_number_other_customer], current, kits={"26234882": {**KIT, "position": 2}}
     )
     assert plan.name == "26234881.zip"
-    # В запуске только один заказ комплекта: папок нет.
     assert [arc for _path, arc in plan.entries] == ["s.pdf"]
+
+
+def test_same_file_name_in_two_kit_orders_gets_a_suffix():
+    second = _order("26234882", ["face.pdf"], kit={**KIT, "position": 2})
+    third = _order("26234883", ["face.pdf"], kit={**KIT, "position": 3})
+    third["files"][0]["path"] = "/in/other/face.pdf"
+    plan = _plan([second, third], second)
+    assert [arc for _path, arc in plan.entries] == ["face.pdf", "face (2).pdf"]
 
 
 def test_missing_files_are_skipped_and_duplicate_names_get_a_suffix():
@@ -80,15 +87,15 @@ def test_iter_zip_streams_a_valid_archive_and_skips_vanished_files(tmp_path):
     first.write_bytes(b"A" * (3 * 1024 * 1024 + 5))
     second.write_bytes("макет".encode())
     entries = [
-        (first, "26234881/a.bin"),
-        (tmp_path / "vanished.bin", "26234881/vanished.bin"),
-        (second, "26234882/макет.bin"),
+        (first, "a.bin"),
+        (tmp_path / "vanished.bin", "vanished.bin"),
+        (second, "макет.bin"),
     ]
     chunks = list(iter_zip(entries))
     assert len(chunks) > 1
     archive = zipfile.ZipFile(io.BytesIO(b"".join(chunks)))
     assert archive.testzip() is None
-    assert archive.namelist() == ["26234881/a.bin", "26234882/макет.bin"]
-    assert archive.read("26234881/a.bin") == first.read_bytes()
-    assert archive.read("26234882/макет.bin") == "макет".encode()
+    assert archive.namelist() == ["a.bin", "макет.bin"]
+    assert archive.read("a.bin") == first.read_bytes()
+    assert archive.read("макет.bin") == "макет".encode()
     assert all(info.compress_type == zipfile.ZIP_STORED for info in archive.infolist())
