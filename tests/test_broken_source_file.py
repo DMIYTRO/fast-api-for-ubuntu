@@ -533,3 +533,96 @@ class BrokenOrderReturnTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertTrue(self.sent[0][2].endswith(".png"))
         self.assertEqual(len(self.uploaded), 1)
+
+
+# --------------------------------------------------------------------------- целостность JPEG/PNG/TIFF/PDF
+
+from processing.broken_file import pdf_content_failure, raster_integrity_problem  # noqa: E402
+
+_MAGICK = shutil.which("magick")
+_needs_magick = pytest.mark.skipif(_MAGICK is None, reason="нужен ImageMagick")
+
+
+def _raster(path: Path, *extra: str) -> Path:
+    subprocess.run(
+        [_MAGICK, "-size", "300x200", "plasma:fractal", "-seed", "3", *extra,
+         "-density", "300", "-units", "PixelsPerInch", str(path)],
+        check=True, capture_output=True,
+    )
+    return path
+
+
+@_needs_magick
+@pytest.mark.parametrize("suffix", [".jpg", ".png", ".tif"])
+def test_intact_rasters_pass_the_integrity_check(tmp_path, suffix):
+    assert raster_integrity_problem(_raster(tmp_path / f"ok{suffix}")) is None
+
+
+@_needs_magick
+@pytest.mark.parametrize("damage", ["truncate", "zero_tail"])
+def test_truncated_jpeg_is_caught_although_imagemagick_reads_it(tmp_path, damage):
+    path = _raster(tmp_path / "x.jpg", "-quality", "95")
+    data = path.read_bytes()
+    half = len(data) // 2
+    path.write_bytes(data[:half] if damage == "truncate" else data[:half] + b"\0" * (len(data) - half))
+    # ImageMagick декодирует такой JPEG с предупреждением и кодом 0 — низ картинки серый.
+    assert subprocess.run([_MAGICK, str(path), "info:"], capture_output=True).returncode == 0
+    assert "FFD9" in raster_integrity_problem(path)
+
+
+@_needs_magick
+def test_jpeg_with_data_after_the_end_marker_is_intact(tmp_path):
+    path = _raster(tmp_path / "x.jpg")
+    path.write_bytes(path.read_bytes() + b"\0" * 4096)  # дополнение после EOI
+    assert raster_integrity_problem(path) is None
+
+
+@_needs_magick
+def test_truncated_and_zero_filled_png_are_caught(tmp_path):
+    path = _raster(tmp_path / "x.png")
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) // 2])
+    assert raster_integrity_problem(path).startswith("PNG обрезан")
+    path.write_bytes(data[: len(data) // 2] + b"\0" * (len(data) - len(data) // 2))
+    assert raster_integrity_problem(path) is not None
+
+
+@_needs_magick
+def test_tiff_strip_beyond_the_end_of_file_is_caught(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "x.tif"
+    # Pillow пишет каталог в начало файла: после обрезки он цел, ImageMagick -ping читает.
+    Image.new("CMYK", (300, 200), (10, 20, 30, 0)).save(path, dpi=(300, 300))
+    data = path.read_bytes()
+    path.write_bytes(data[: len(data) - 1000])
+    assert raster_integrity_problem(path).startswith("TIFF обрезан")
+
+
+def test_unknown_files_are_not_judged(tmp_path):
+    assert raster_integrity_problem(_write(tmp_path / "x.tif", b"not an image")) is None
+    assert raster_integrity_problem(tmp_path / "missing.jpg") is None
+
+
+def test_pdf_content_failure_rules():
+    repaired = "PDF required structural repair while opening"
+    page = "Page 1 cannot be inspected: code=8: could not parse color space (10 0 R)"
+    assert pdf_content_failure(["PDF cannot be opened: Failed to open file"]).startswith("PDF cannot")
+    assert pdf_content_failure([repaired, page]) == f"{repaired}; {page}"
+    assert pdf_content_failure([repaired, "PDF contains no pages"]) is not None
+    # Восстановленный, но читаемый PDF и страница без восстановления — не битые.
+    assert pdf_content_failure([repaired]) is None
+    assert pdf_content_failure([page]) is None
+    assert pdf_content_failure([]) is None
+
+
+@_needs_magick
+def test_truncated_jpeg_order_is_broken_at_inspection(tmp_path):
+    source = tmp_path / "05_NP_Glam10_350_mel_(90x50)_4-0_T100_(1-777)-face.jpg"
+    _raster(source, "-quality", "95")
+    data = source.read_bytes()
+    source.write_bytes(data[: len(data) // 2])
+    order = _scan(tmp_path)[0]
+    check = order.files[0]
+    assert check.errors == [BROKEN_FILE_MESSAGE]
+    assert "FFD9" in check.broken["detail"]
