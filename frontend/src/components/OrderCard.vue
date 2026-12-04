@@ -13,6 +13,7 @@ import CallasFixControl from "./CallasFixControl.vue";
 import LowResPreview from "./LowResPreview.vue";
 import { orderIssueGroups } from "./issueGroups.js";
 import { actionResultView } from "./actionResult.js";
+import { sourceTypes } from "./sourceTypes.js";
 
 // Колонка «Норма» в таблице параметров пока скрыта; вернуть — поставить true.
 const SHOW_NORM = false;
@@ -80,6 +81,8 @@ const sourceArchive = computed(() => {
   };
 });
 const parsed = computed(() => face.value?.parsed || {});
+// Иконки типов исходников (CorelDRAW / PDF / TIFF / JPEG / PNG) в шапке карточки.
+const sourceTypeIcons = computed(() => sourceTypes(files.value));
 const flattenedTiffs = computed(() => files.value.filter((file) => file.tiff_flattened));
 // Несведённая прозрачность TIFF сведена на белый фон при сборке PDF.
 const transparencyFlattened = computed(() => files.value.filter((file) => file.transparency_flattened));
@@ -371,7 +374,13 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
     <header class="order-head">
       <label class="select-order"><input type="checkbox" :checked="selected" @change="$emit('toggle')"><span></span></label>
       <div>
-        <p class="eyebrow">Заказ</p><h3>№ {{ id }}</h3>
+        <p class="eyebrow">Заказ</p>
+        <div class="order-title-line">
+          <h3>№ {{ id }}</h3>
+          <span v-for="type in sourceTypeIcons" :key="type.key" class="source-type-icon" :class="`source-type-${type.key}`" :data-testid="`source-type-${type.key}`" :title="type.title" :aria-label="type.title" role="img">
+            <svg viewBox="0 0 24 28" aria-hidden="true"><path class="sheet" d="M3 1.5h12l6 6v19H3z" /><path class="fold" d="M15 1.5v6h6" /><rect class="tag" x="0.5" y="13" width="19" height="9" rx="1.5" /><text x="10" y="20" text-anchor="middle">{{ type.label }}</text></svg>
+          </span>
+        </div>
         <small class="customer-line">
           <span>Клиент {{ order.customer_id || "—" }}</span>
           <span v-if="fold" class="fold-indicator" :class="{ unsupported: !foldSupported }" :title="foldTitle" :aria-label="foldTitle">
@@ -618,4 +627,59 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
 .order-pdf-link:focus-visible {
   background: var(--surface-2);
 }
+.order-title-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.order-title-line h3 {
+  margin-right: 4px;
+}
+
+.source-type-icon {
+  display: inline-grid;
+  width: 22px;
+  height: 26px;
+  cursor: help;
+  --source-type-color: var(--muted);
+}
+
+.source-type-icon svg {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.source-type-icon .sheet {
+  fill: var(--surface);
+  stroke: var(--line-strong);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+}
+
+.source-type-icon .fold {
+  fill: none;
+  stroke: var(--line-strong);
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+}
+
+.source-type-icon .tag {
+  fill: var(--source-type-color);
+}
+
+.source-type-icon text {
+  fill: #fff;
+  font-size: 6.6px;
+  font-weight: 900;
+  letter-spacing: -0.2px;
+  font-family: inherit;
+}
+
+.source-type-cdr { --source-type-color: #2e9e3e; }
+.source-type-pdf { --source-type-color: #d93025; }
+.source-type-tiff { --source-type-color: #6a4fc9; }
+.source-type-jpeg { --source-type-color: #e07b00; }
+.source-type-png { --source-type-color: #1a73e8; }
 </style>
