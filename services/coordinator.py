@@ -1782,6 +1782,7 @@ class RunCoordinator:
             )
             if artifacts.pitstop_skipped_reason:
                 dto["pitstop_skipped_reason"] = artifacts.pitstop_skipped_reason
+            _keep_moved_file_ids(dto, run["orders"].get(key), order)
             if artifacts.pdf_kind:
                 dto["pdf_kind"] = artifacts.pdf_kind
             if getattr(artifacts, "pitstop_baseline", None):
@@ -2226,6 +2227,24 @@ def _pitstop_status_from_dto(pitstop: dict[str, Any] | None) -> str:
     if pitstop.get("execution_status") != "completed":
         return "technical_error"
     return str(pitstop.get("verdict") or "error")
+
+
+def _keep_moved_file_ids(
+    dto: dict[str, Any], previous: dict[str, Any] | None, order: OrderCheck
+) -> None:
+    """Исходники заказа с битым файлом перенесены в Troubles при обработке: строки файлов
+    в БД сопоставляются по пути, поэтому их ``file_result_id`` переносится по позиции
+    (список файлов ``OrderCheck`` тот же, что при обнаружении заказа)."""
+    moved = order.broken_files if isinstance(order.broken_files, dict) else None
+    if not moved or not moved.get("moved") or not isinstance(previous, dict):
+        return
+    before = previous.get("files") or []
+    after = dto.get("files") or []
+    if len(before) != len(after):
+        return
+    for old, new in zip(before, after):
+        if new.get("file_result_id") is None and old.get("file_result_id") is not None:
+            new["file_result_id"] = old["file_result_id"]
 
 
 def _inspection_status(order: OrderCheck) -> str:

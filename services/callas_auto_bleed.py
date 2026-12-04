@@ -108,6 +108,8 @@ def candidate_reason(check: FileCheck, processor: "BatchProcessor") -> str | Non
     profile = getattr(processor, "profile", None)
     if profile is not None and profile.is_no_scale_name(check.path.name):
         return "no_scale_name"
+    if getattr(check, "broken", None):
+        return "broken"
     parsed = check.parsed
     if parsed is None:
         return "no_format"

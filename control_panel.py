@@ -1868,6 +1868,9 @@ def create_app(
             run, item = _find_file(coordinator, file_id)
         else:
             run, item = match
+        if item.get("broken"):
+            # Битый файл не открывается: превью нет и не строится (заказ 26328948).
+            raise APIError(404, "preview_not_found", "Битый файл: превью нет.")
         previews_for_file = item.get("preview_paths") or []
         if page is not None:
             if page < 1 or page > len(previews_for_file):

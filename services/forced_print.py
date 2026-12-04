@@ -52,7 +52,7 @@ HARD_CODES = frozenset({
     "multiple_face", "multiple_back", "multipage_file", "tiff_pages", "name_colors_mismatch",
     "colors_not_supported",
     # Печатать нечего: файл не прочитать, не собрать.
-    "file_unreadable", "pdf_encrypted", "pdf_page_uninspectable", "unsupported_format",
+    "file_unreadable", "file_broken", "pdf_encrypted", "pdf_page_uninspectable", "unsupported_format",
     "file_too_large", "tiff_alpha", "tiff_layers", "pdf_build_missing", "processing_timeout",
     # Растр без разрешения: размер в мм неизвестен, страница PDF вышла бы 72-DPI заглушкой.
     "resolution_missing",

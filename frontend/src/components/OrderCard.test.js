@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, nextTick } from "vue";
 import OrderCard from "./OrderCard.vue";
 import { prepressDisplay } from "./prepress.js";
@@ -739,5 +739,22 @@ describe("OrderCard fold badge", () => {
   it("passes the order to the preview so the «Сгиб…» button appears", () => {
     const host = mount({ order_id: "1", aggregate_id: "9:1", status: "passed", files: [{ id: "f", filename: "a_face.pdf", side: "face", thumbnail_url: "/f.png" }], fold_layout: layout() });
     expect(host.querySelector(".preview-fold-button")).not.toBeNull();
+  });
+});
+
+describe("OrderCard broken file", () => {
+  it("shows the broken-file notice above the previews and no preview request", () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, status: 200, json: async () => ({}), blob: async () => new Blob([]) })));
+    const host = mount({
+      order_id: "26328948", status: "error", errors: ["битый файл: не открывается — пришлите файл заново"],
+      files: [{ id: "f1", filename: "x_face.tif", side: "face", broken: true, broken_reason: "truncated" }],
+      broken_files: { files: [{ name: "x_face.tif", reason: "truncated" }], moved_to: "Troubles/26328948", moved: true, move_error: null },
+    });
+    const notice = host.querySelector("[data-testid=broken-file-notice]");
+    expect(notice).not.toBeNull();
+    expect(notice.textContent).toContain("Troubles/26328948");
+    expect(host.querySelector(".preview-broken")).not.toBeNull();
+    expect(fetch.mock.calls.map(([url]) => String(url)).filter((url) => url.includes("/api/files/f1/preview"))).toEqual([]);
+    vi.unstubAllGlobals();
   });
 });

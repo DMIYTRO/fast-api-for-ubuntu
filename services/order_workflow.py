@@ -53,8 +53,9 @@ from .overprint import has_blocking_overprint, overprint_block
 from .pdf_routing import completed_status, pdf_root_for, route_pdf
 from .print_summary import kit_incomplete_message, pdf_in_print, print_summary
 from .pdf_revision_validation import readable_pdf, validate_pdf_revision
+from .broken_files import has_broken_files
 from .return_preview import (
-    prepare_return_preview_name, selected_custom_return_preview,
+    custom_return_preview_path, prepare_return_preview_name, selected_custom_return_preview,
 )
 from config.profiles import get_profile
 
@@ -1590,12 +1591,21 @@ class OrderWorkflowService:
                         and order_id not in kit_local
                     ):
                         try:
-                            return_preview_name = prepare_return_preview_name(
-                                order_id,
-                                input_path=Path(run["options"]["input_path"]),
-                                preview_paths=previous_order.get("preview_paths"),
-                                files=previous_order.get("files"),
-                            )
+                            if has_broken_files(previous_order):
+                                # Битый файл (заказ 26328948): превью нет и не построить —
+                                # в Sborka уходит только комментарий, если оператор не
+                                # приложил своё превью.
+                                custom = custom_return_preview_path(
+                                    order_id, input_path=Path(run["options"]["input_path"])
+                                )
+                                return_preview_name = custom.name if custom is not None else ""
+                            else:
+                                return_preview_name = prepare_return_preview_name(
+                                    order_id,
+                                    input_path=Path(run["options"]["input_path"]),
+                                    preview_paths=previous_order.get("preview_paths"),
+                                    files=previous_order.get("files"),
+                                )
                         except Exception as exc:
                             add_result(
                                 {
@@ -1892,6 +1902,7 @@ class OrderWorkflowService:
                                 if self.preview_uploader is not None:
                                     upload_paths = (
                                         [custom_preview] if custom_preview is not None
+                                        else [] if has_broken_files(previous_order)
                                         else self._return_preview_upload_paths(
                                             input_path, transition, return_preview_name or ""
                                         )

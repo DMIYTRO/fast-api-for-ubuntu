@@ -143,4 +143,20 @@ describe("PreviewViewer fold editing", () => {
     await nextTick();
     expect(document.body.querySelector(".fold-editor")).toBeNull();
   });
+
+  it("does not request previews of a broken file and shows a placeholder", async () => {
+    const fetchSpy = vi.fn(ok);
+    vi.stubGlobal("fetch", fetchSpy);
+    const host = mount([
+      { id: "bf", filename: "x_face.tif", side: "face", parsed: { side: "face", back_colors: 4 }, broken: true, broken_reason: "truncated" },
+      { id: "bb", filename: "x_back.tif", side: "back", parsed: { side: "back", back_colors: 4 }, broken: true },
+    ]);
+    await nextTick();
+    await Promise.resolve();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const sheets = [...host.querySelectorAll(".preview-broken .preview-missing-sheet")].map((el) => el.textContent);
+    expect(sheets).toEqual(["Битый файл — превью нет", "Битый файл — превью нет"]);
+    expect(host.textContent).not.toContain("Превью создается");
+    expect(host.querySelectorAll(".preview-filename")).toHaveLength(2);
+  });
 });

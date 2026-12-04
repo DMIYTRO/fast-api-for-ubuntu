@@ -307,7 +307,10 @@ def prepare_return_preview_name(
         elif (preview_dir / path.name).is_file():
             _add_candidate(candidates, locked, preview_dir / path.name)
 
-    normalized_files = list(files or [])
+    # Битый файл (processing/broken_file.py) не открывается: превью из него не строится.
+    normalized_files = [
+        item for item in files or [] if not (isinstance(item, dict) and item.get("broken"))
+    ]
     sides: dict[str, str] = {}
     generated_preview_dir = input_path / "Previews"
     for item in normalized_files:
@@ -486,6 +489,8 @@ def _source_previews(order_id: str, input_path: Path, files: list[dict]) -> dict
     """Превью растровых исходников по сторонам (``face``/``back``, иначе имя файла)."""
     result: dict[str, Path] = {}
     for item in files:
+        if item.get("broken"):
+            continue  # битый растр ImageMagick не прочитает (заказ 26328948)
         source = Path(str(item.get("path") or ""))
         if source.suffix.lower() not in SOURCE_PREVIEW_SUFFIXES or not source.is_file():
             continue

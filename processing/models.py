@@ -131,6 +131,9 @@ class FileCheck:
     # у PDF ``side_rotation_degrees`` повторяет поворот его повёрнутой страницы.
     side_rotation_degrees: int = 0
     pdf_page_rotations: dict[int, int] = field(default_factory=dict)
+    # Битый файл (processing/broken_file.py): инструмент не прочитал его содержимое.
+    # {"reason": текст оператору, "detail": техническая подробность}; None — файл читается.
+    broken: Optional[dict[str, object]] = None
 
     @property
     def input_path(self) -> Path:
@@ -165,6 +168,10 @@ class OrderCheck:
     # переносятся в ``Cancelled/<заказ>/`` (services/sborka_cancel.py).
     # {"sborka_status": "14", "moved_to": "...", "move_error": "..."}.
     sborka_cancelled: dict[str, object] | None = None
+    # В заказе битый файл (services/broken_files.py): все исходники заказа перенесены в
+    # ``Troubles/<заказ>/`` при проверке. {"files": [{"name", "reason"}], "moved_to",
+    # "moved", "move_error"}; None — битых файлов нет.
+    broken_files: dict[str, object] | None = None
     # Нарушено правило числа страниц на уровне заказа (лишний двухстраничный PDF и т. п.).
     page_rule_violation: bool = False
     # Итог автоматического перевода RGB → CMYK итогового PDF (None — не требовался).
