@@ -65,7 +65,9 @@ from .broken_file import (
     failure_detail,
     file_is_present,
     is_content_read_failure,
+    pdf_content_failure,
     pdf_open_failure,
+    raster_integrity_problem,
 )
 
 
@@ -181,8 +183,12 @@ def _inspect_source_guarded(check: FileCheck, inspect: Callable[[FileCheck], Non
             inspect(target)
         except Exception as exc:  # noqa: BLE001 — сбой одного файла не роняет осмотр
             return exc, None
-        pdf_failure = pdf_open_failure(target.errors) if target.content_path is None else None
-        return None, pdf_failure
+        if target.content_path is not None:
+            return None, None  # принятое исправление — не исходник клиента
+        if _is_pdf_content(target):
+            return None, pdf_content_failure(target.errors)
+        # ImageMagick читает обрезанный JPEG/PNG с кодом 0 (низ картинки серый).
+        return None, raster_integrity_problem(target.path)
 
     exc, pdf_failure = attempt(check)
     if exc is None and pdf_failure is None:
