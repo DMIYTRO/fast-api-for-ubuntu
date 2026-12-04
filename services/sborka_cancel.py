@@ -1,10 +1,10 @@
-"""Заказы, отменённые в Sborka: распознавание по ``orderinfo`` и перенос исходников.
+"""Заказы, отменённые в Sborka: распознавание по ``orderinfo`` и удаление исходников.
 
 Отменённый клиентом заказ приходит из ``orderinfo`` со ``status`` = ``"14"`` (сверено
 24.11.2026: у всех таких заказов в ``comment_client`` есть «отменен клиентом», у
 заказов в других статусах — нет; заказ 26255491). Такой заказ не проверяется: его
-исходники уходят из входной папки в ``Cancelled/<заказ>/``, в Sborka ничего не
-отправляется. Восстановленный в Sborka заказ получает другой статус и проверяется
+исходники удаляются из входной папки, карточка заказа не показывается, в Sborka
+ничего не отправляется. Восстановленный в Sborka заказ получает другой статус и проверяется
 обычным образом, поэтому решает именно статус, а не текст комментария.
 """
 
@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-import shutil
 from typing import Any, Mapping, Sequence
 
 from processing.models import OrderCheck
@@ -20,7 +19,6 @@ from processing.models import OrderCheck
 logger = logging.getLogger("image_magic.sborka_cancel")
 
 SBORKA_CANCELLED_STATUSES = frozenset({"14"})
-CANCELLED_FOLDER = "Cancelled"
 
 
 def cancelled_orders(
@@ -38,53 +36,33 @@ def cancelled_orders(
     return result
 
 
-def move_cancelled_order(order: OrderCheck, input_dir: Path) -> None:
-    """Перенести исходники отменённого заказа в ``Cancelled/<заказ>/``.
+def delete_cancelled_order(order: OrderCheck) -> None:
+    """Удалить исходники отменённого заказа из входной папки.
 
-    Файлы не перезаписываются: при совпадении имени добавляется суффикс ``(2)``,
-    ``(3)``… Результат пишется в ``order.sborka_cancelled`` (``moved_to``, при сбое
-    ``move_error``); сбой переноса не превращается в исключение — файлы остаются на
+    Результат пишется в ``order.sborka_cancelled`` (``deleted_files``, при сбое
+    ``delete_error``); сбой удаления не превращается в исключение — файлы остаются на
     месте и попадут в следующую проверку, где заказ снова будет отброшен.
     """
     info = dict(order.sborka_cancelled or {})
-    target_dir = Path(input_dir) / CANCELLED_FOLDER / order.order_id
-    moved: list[str] = []
+    deleted: list[str] = []
     failures: list[str] = []
-    try:
-        target_dir.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        failures.append(f"{target_dir}: {exc}")
-    else:
-        for item in order.files:
-            source = Path(item.path)
-            if not source.exists():
-                continue
-            try:
-                target = _free_name(target_dir / source.name)
-                shutil.move(str(source), str(target))
-                moved.append(target.name)
-            except OSError as exc:
-                failures.append(f"{source.name}: {exc}")
-    info["moved_to"] = str(target_dir)
-    info["moved_files"] = moved
+    for item in order.files:
+        source = Path(item.path)
+        try:
+            source.unlink()
+            deleted.append(source.name)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            failures.append(f"{source.name}: {exc}")
+    info["deleted_files"] = deleted
     if failures:
-        info["move_error"] = "; ".join(failures)
+        info["delete_error"] = "; ".join(failures)
         logger.warning(
-            "order.cancelled_move_failed order_id=%s error=%s", order.order_id, info["move_error"]
+            "order.cancelled_delete_failed order_id=%s error=%s", order.order_id, info["delete_error"]
         )
     else:
         logger.info(
-            "order.cancelled_moved order_id=%s files=%d target=%s",
-            order.order_id, len(moved), target_dir,
+            "order.cancelled_deleted order_id=%s files=%s", order.order_id, ", ".join(deleted)
         )
     order.sborka_cancelled = info
-
-
-def _free_name(path: Path) -> Path:
-    if not path.exists():
-        return path
-    for number in range(2, 1000):
-        candidate = path.with_name(f"{path.stem} ({number}){path.suffix}")
-        if not candidate.exists():
-            return candidate
-    raise OSError(f"нет свободного имени для {path.name}")

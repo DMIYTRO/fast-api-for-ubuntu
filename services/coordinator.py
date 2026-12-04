@@ -2168,7 +2168,8 @@ def _orders_page_from_run(
     Filters the given aggregate and deep-copies only the requested page.
     """
     entries = list((run.get("orders") or {}).items())
-    terminal = {"accepted_for_print", "returned_for_rework"}
+    # Отменённый клиентом заказ (его исходники удалены) не показывается.
+    terminal = {"accepted_for_print", "returned_for_rework", "cancelled"}
     if active_only:
         entries = [(key, order) for key, order in entries if order.get("status") not in terminal]
     query = search.strip().casefold()

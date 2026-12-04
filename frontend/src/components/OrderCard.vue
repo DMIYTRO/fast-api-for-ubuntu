@@ -183,7 +183,8 @@ const dpi = (file) => {
 const color = (file) => file?.colorspace || file?.color_space || "—";
 const format = (file) => file?.format || file?.actual_format || "—";
 const rotation = (file) => file ? `${file.rotation_degrees || 0}°` : "—";
-// Заказ отменён клиентом в Сборке: не проверялся, исходники перенесены в Cancelled.
+// Заказ отменён клиентом в Сборке: не проверялся, исходники удалены (старые запуски —
+// перенесены в Cancelled); в списке заказов такая карточка не показывается.
 const sborkaCancelled = computed(() => props.order?.sborka_cancelled || null);
 // Сгиб: раскладка fold_layout (ось, источник, правка оператором), у старых прогонов — postpress.fold.
 const foldLayout = computed(() => {
@@ -424,9 +425,11 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
     <div v-if="sborkaCancelled" class="sborka-cancelled" role="note">
       <b>Заказ отменён клиентом в Сборке.</b>
       <span>Проверка не выполнялась, в Сборку ничего не отправлено.</span>
-      <span v-if="sborkaCancelled.move_error" class="sborka-cancelled-error">Исходники перенести не удалось: {{ sborkaCancelled.move_error }}</span>
+      <span v-if="sborkaCancelled.delete_error" class="sborka-cancelled-error">Исходники удалить не удалось: {{ sborkaCancelled.delete_error }}</span>
+      <span v-else-if="sborkaCancelled.move_error" class="sborka-cancelled-error">Исходники перенести не удалось: {{ sborkaCancelled.move_error }}</span>
+      <span v-else-if="sborkaCancelled.deleted_files">Исходники удалены.</span>
       <span v-else-if="sborkaCancelled.moved_to">Исходники перенесены в <code>{{ sborkaCancelled.moved_to }}</code>.</span>
-      <span v-else>Исходники переносятся в папку Cancelled…</span>
+      <span v-else>Исходники удаляются…</span>
     </div>
     <div v-else class="order-body">
       <section class="preview-column">

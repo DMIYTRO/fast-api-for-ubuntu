@@ -386,7 +386,8 @@ class SqlRunRepository:
             if run_record is None:
                 return None
             base = [OrderResult.run_id == run_id]
-            terminal = ("accepted_for_print", "returned_for_rework")
+            # Отменённый клиентом заказ (его исходники удалены) не показывается.
+            terminal = ("accepted_for_print", "returned_for_rework", "cancelled")
             if active_only:
                 base.append(OrderResult.status.notin_(terminal))
             query = search.strip()

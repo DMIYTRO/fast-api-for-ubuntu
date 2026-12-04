@@ -9,7 +9,8 @@ import { kitIncompletePromptFor } from "./printSummary.js";
 
 const list = (data) => Array.isArray(data) ? data : (data?.items || data?.orders || []);
 const running = (status) => ["queued", "running", "waiting_confirmation", "cancelling"].includes(status);
-const terminalStatuses = ["accepted_for_print", "returned_for_rework"];
+// cancelled: отменён клиентом в Sborka, исходники удалены, карточка не показывается.
+const terminalStatuses = ["accepted_for_print", "returned_for_rework", "cancelled"];
 const printableStatuses = ["passed", "completed"];
 const sendableStatuses = ["passed", "warning", "completed"];
 let searchDebounceTimer;

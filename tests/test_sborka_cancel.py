@@ -61,7 +61,7 @@ def _write(tmp_path: Path, stem: str) -> Path:
     return path
 
 
-def test_cancelled_order_is_yielded_uninspected_and_its_files_moved(tmp_path, monkeypatch):
+def test_cancelled_order_is_yielded_uninspected_and_its_files_deleted(tmp_path, monkeypatch):
     source = _write(tmp_path, CANCELLED)
     adapter = _adapter(
         tmp_path, lambda ids: [{"id": "26255491", "status": "14", "post_text": ""}]
@@ -82,11 +82,11 @@ def test_cancelled_order_is_yielded_uninspected_and_its_files_moved(tmp_path, mo
     result = adapter.process_order(order)
 
     assert result.pdf_path is None and result.preview_paths == [] and result.errors == []
-    target = tmp_path / "Cancelled" / "26255491"
-    assert (target / source.name).is_file() and not source.exists()
-    assert order.sborka_cancelled["moved_to"] == str(target)
-    assert order.sborka_cancelled["moved_files"] == [source.name]
-    assert order_check_to_dto(order)["sborka_cancelled"]["moved_to"] == str(target)
+    assert not source.exists()
+    assert not (tmp_path / "Cancelled").exists()
+    assert order.sborka_cancelled["deleted_files"] == [source.name]
+    assert "delete_error" not in order.sborka_cancelled
+    assert order_check_to_dto(order)["sborka_cancelled"]["deleted_files"] == [source.name]
 
 
 def test_active_orders_are_inspected_as_before(tmp_path, monkeypatch):
@@ -182,19 +182,21 @@ def test_without_sborka_answer_orders_are_checked_normally(tmp_path, monkeypatch
     assert inspected == [f"{CANCELLED}.pdf"]
 
 
-def test_move_never_overwrites_an_earlier_cancelled_copy(tmp_path, monkeypatch):
+def test_delete_failure_is_recorded_and_not_raised(tmp_path, monkeypatch):
     source = _write(tmp_path, CANCELLED)
-    target = tmp_path / "Cancelled" / "26255491"
-    target.mkdir(parents=True)
-    (target / source.name).write_bytes(b"older")
     monkeypatch.setattr(BatchProcessor, "_inspect_pdf_file", lambda self, check: None)
     adapter = _adapter(tmp_path, lambda ids: [{"id": "26255491", "status": "14"}])
-
     order = list(adapter.iter_inspect_orders())[0]
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError("Permission denied")
+
+    monkeypatch.setattr(Path, "unlink", refuse)
     adapter.process_order(order)
 
-    assert (target / source.name).read_bytes() == b"older"
-    assert (target / f"{CANCELLED} (2).pdf").is_file()
+    assert source.exists()
+    assert order.sborka_cancelled["deleted_files"] == []
+    assert "Permission denied" in order.sborka_cancelled["delete_error"]
 
 
 def test_cancelled_folder_is_not_scanned(tmp_path):
@@ -223,8 +225,12 @@ def test_coordinator_marks_the_order_cancelled(tmp_path, monkeypatch):
         order = next(iter(run["orders"].values()))
         assert run["status"] == "completed"
         assert order["status"] == "cancelled"
-        assert order["sborka_cancelled"]["moved_files"] == [f"{CANCELLED}.pdf"]
+        assert order["sborka_cancelled"]["deleted_files"] == [f"{CANCELLED}.pdf"]
         assert not order.get("pdf_path")
+        page = coordinator.list_orders_page(
+            run_id, page=1, page_size=10, status="all", search="", active_only=True
+        )
+        assert page["items"] == [] and page["total"] == 0 and page["counts"]["all"] == 0
     finally:
         coordinator.shutdown()
 

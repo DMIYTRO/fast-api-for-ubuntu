@@ -46,7 +46,7 @@ from services.customer_preview import (
 )
 from services.postpress import normalize_customer_comment, normalize_postpress
 from services.fold_layout import FOLD_OVERRIDE_KEYS, fold_overlay  # noqa: F401 — re-export
-from services.sborka_cancel import cancelled_orders, move_cancelled_order
+from services.sborka_cancel import cancelled_orders, delete_cancelled_order
 
 
 logger = logging.getLogger("image_magic.processing")
@@ -677,8 +677,8 @@ class BatchProcessorAdapter:
 
     def process_order(self, order: OrderCheck) -> OrderArtifacts:
         if order.sborka_cancelled is not None:
-            # Отменён в Sborka: ни PDF, ни PitStop, ни превью — только перенос исходников.
-            move_cancelled_order(order, self.input_dir)
+            # Отменён в Sborka: ни PDF, ни PitStop, ни превью — только удаление исходников.
+            delete_cancelled_order(order)
             return OrderArtifacts()
         result = self._process_order_unrouted(order)
         self._route_production_pdf(order, result)
