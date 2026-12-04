@@ -37,3 +37,7 @@ it("keeps the millimetres of an ordinary raster", () => {
   mount({ filename: "a.jpg", actual_width_mm: 154, actual_height_mm: 154, dpi_x: 300, dpi_y: 300 });
   expect(host.textContent).toContain("154.0 × 154.0 мм");
 });
+it("shows «битый файл» instead of size and DPI for a broken file", () => {
+  mount({ filename: "a.tif", broken: true, broken_reason: "truncated", actual_width_mm: null, actual_height_mm: null });
+  expect(host.textContent.match(/битый файл/g)).toHaveLength(2);
+});

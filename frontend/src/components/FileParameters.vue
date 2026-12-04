@@ -9,12 +9,14 @@ const number = (input) => {
 const noResolution = (file) => file?.resolution_specified === false;
 // Размер такого файла — пересчёт пикселей при assumed_dpi (как в программах оператора).
 const size = (file) => {
+  if (file?.broken) return "битый файл";
   if (!noResolution(file)) return `${number(file.width_mm ?? file.actual_width_mm)} × ${number(file.height_mm ?? file.actual_height_mm)} мм`;
   const pixels = `${value(file.width_px)} × ${value(file.height_px)} px`;
   const [w, h] = file.assumed_size_mm || [];
   return w && h ? `≈${number(w)} × ${number(h)} мм (${pixels} при ${Math.round(file.assumed_dpi)} DPI)` : pixels;
 };
 const dpi = (file) => {
+  if (file?.broken) return "битый файл";
   if (noResolution(file)) return "не указано в файле";
   if (file?.pdf_content_type === "vector") return "Вектор";
   return `${number(file?.dpi_x ?? file?.pdf_min_dpi)} × ${number(file?.dpi_y ?? file?.pdf_min_dpi)}`;

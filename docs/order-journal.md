@@ -75,6 +75,7 @@
 | `pitstop:other` | pitstop | находка без ActionID (текст в `title`, ключ в `data.group_code`) |
 | `local:<code>` | local | локальная проверка (`services/issue_groups.py`, `_LOCAL_RULES`): `low_dpi`, `size_mismatch`, `resolution_missing` (растр без разрешения в файле: размер в мм неизвестен), `colorspace_not_allowed`, `tiff_layers`, `pdf_error`… |
 | `local:side_rotated` | local | лицо и оборот были разной ориентации, одна сторона автоматически повёрнута на ±90° при сборке итогового PDF (`processing/side_rotation.py`): `severity: "error"`, заказ красный, печать — с подтверждением оператора; текст «Сторона <side> автоматически повёрнута на <±90>°: проверьте ориентацию и совмещение лица и оборота». Сам поворот — `auto:side_rotated` |
+| `local:file_broken` | local | битый файл: внешний инструмент запустился и не прочитал файл (ImageMagick вышел с ошибкой, PDF не открывается; повторный осмотр тоже не прошёл), `processing/broken_file.py`, заказ 26328948 — TIFF, обрезанный при загрузке. `severity: "error"`, печать запрещена (нет PDF, без принудительной сборки), текст «битый файл: не открывается — пришлите файл заново»; причина возврата «Битий файл…» выбрана заранее. Таймаут, отсутствующий инструмент, пропавший или пустой файл битым не считаются (старое «не удалось прочитать файл: …» — `local:file_unreadable`). Перенос исходников — `auto:broken_files_moved` |
 | `local:other` | local | локальное сообщение вне таблицы (исходный текст в `title`) |
 | `page_rule:<code>` | local | нарушение правила страниц (жёсткая ошибка): `pdf_too_many_pages`, `order_too_many_pages`, `two_page_pdf_one_sided`, `duplex_pages_required`, `two_page_pdf_extra_sides`, `multiple_two_page_pdf` |
 | `prepress:black_solid` | callas | плашка 100% K выше порога (`data.share`, `data.page_shares`) |
@@ -116,6 +117,7 @@ PitStop); `introduced_by_fix` / `baseline_occurrences` — частично до
 | `auto:size_correction` | коррекция размера при сборке без отметки `size_fix` (старые запуски) |
 | `auto:rotate` | сторона повёрнута (`data.rotation_degrees`) |
 | `auto:side_rotated` | сторона повёрнута на ±90° для совмещения с другой стороной (`severity: warning`): `data.degrees` (+90 — по часовой, −90 — против), `data.side` (`face`/`back`), `data.method` (`imagemagick` — растр без ресэмпла, `callas` — страница PDF, поворот «запечён», без `/Rotate`), `data.page` и `pages` — страница PDF |
+| `auto:broken_files_moved` | в заказе битый файл: при проверке все исходники заказа перенесены из входной папки в `Troubles/<заказ>/` (рядом `<имя>.error.txt`), диагностического PDF, PitStop и превью нет (`services/broken_files.py`). `outcome: "moved"`; `outcome: "failed"` с `severity: "warning"` и `detail` — перенос не удался, файлы остались во входной папке, следующая проверка повторит. `data.files` — имена битых файлов, `data.moved_to` |
 | `auto:action:<kind>` | любое другое действие обработки файла: сырые поля в `data` |
 
 Состояния берутся из снимка первой проверки, снимков ревизий PDF и итогового

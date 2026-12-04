@@ -46,6 +46,7 @@ from services.customer_preview import (
 )
 from services.postpress import normalize_customer_comment, normalize_postpress
 from services.fold_layout import FOLD_OVERRIDE_KEYS, fold_overlay  # noqa: F401 — re-export
+from services.broken_files import move_broken_order, order_has_broken_file
 from services.sborka_cancel import cancelled_orders, delete_cancelled_order
 
 
@@ -680,6 +681,16 @@ class BatchProcessorAdapter:
             # Отменён в Sborka: ни PDF, ни PitStop, ни превью — только удаление исходников.
             delete_cancelled_order(order)
             return OrderArtifacts()
+        if order_has_broken_file(order):
+            # Битый файл (заказ 26328948): ни диагностического PDF, ни PitStop, ни превью —
+            # их не построить. Все исходники заказа уходят в Troubles/<заказ>/, чтобы
+            # следующая проверка и таймер «Получить заказ» их больше не видели.
+            move_broken_order(order, self.troubles_dir)
+            result = OrderArtifacts(
+                pitstop_skipped_reason="PitStop не запускался: в заказе битый файл."
+            )
+            self._route_production_pdf(order, result)
+            return result
         result = self._process_order_unrouted(order)
         self._route_production_pdf(order, result)
         return result

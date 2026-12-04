@@ -15,8 +15,10 @@ const withQuery = (url, key, value) => {
   return `${path}?${params.toString()}`;
 };
 const versioned = (url, version) => (url && version != null && version !== "" ? withQuery(url, "v", String(version)) : url);
-export const thumbnailUrl = (file, version) => versioned(file?.thumbnail_url || file?.preview_url || (file?.id ? `/api/files/${encodeURIComponent(file.id)}/preview?size=thumbnail` : ""), version);
+// Битый исходник (broken: true) превью не имеет: не запрашиваем /api/files/{id}/preview (404 через много секунд).
+export const thumbnailUrl = (file, version) => file?.broken ? "" : versioned(file?.thumbnail_url || file?.preview_url || (file?.id ? `/api/files/${encodeURIComponent(file.id)}/preview?size=thumbnail` : ""), version);
 export const fullPreviewUrl = (file, version) => {
+  if (file?.broken) return "";
   const thumbnail = thumbnailUrl(file, version);
   return versioned(file?.full_preview_url || (thumbnail && withQuery(thumbnail, "size", "full")), version);
 };

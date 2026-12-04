@@ -44,6 +44,9 @@ function openPreview(event, side, file) {
   zoomed.value = file;
 }
 
+// У битого файла размеров нет: пустой лист A4 на месте превью.
+const brokenSheet = { aspectRatio: "210 / 297", height: "100%", width: "auto" };
+
 function rotate(file) { rotation.value[file.id] = ((rotation.value[file.id] || 0) + 90) % 360; }
 function imageTransform(file) {
   const angle = rotation.value[file.id] || 0;
@@ -86,7 +89,10 @@ function imageTransform(file) {
       </div>
       <small v-if="file?.layered_tiff_export_error" class="preview-export-error" role="alert">{{ file.layered_tiff_export_error }}</small>
       <a v-if="file?.layered_tiff_export_pdf_url" class="preview-export-pdf-link" :href="file.layered_tiff_export_pdf_url" target="_blank">Открыть сгенерированный PDF ↗</a>
-      <div v-if="missing" class="preview-image preview-missing" role="img" :aria-label="`Нет файла ${side}`">
+      <div v-if="file?.broken" class="preview-image preview-missing preview-broken" role="img" :aria-label="`Битый файл — превью нет: ${file.filename}`">
+        <div class="preview-missing-sheet" :style="brokenSheet"><span>Битый файл — превью нет</span></div>
+      </div>
+      <div v-else-if="missing" class="preview-image preview-missing" role="img" :aria-label="`Нет файла ${side}`">
         <div class="preview-missing-sheet" :style="aspect"><span>Нет файла {{ side }}</span></div>
       </div>
       <div v-else-if="!file && !props.hasProductionPdf" class="preview-empty">Нет файла</div>

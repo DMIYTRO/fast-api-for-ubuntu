@@ -692,12 +692,35 @@ def _file_auto_entries(state: Mapping[str, Any], at: str | None) -> list[dict[st
     return entries
 
 
+def _broken_files_entries(state: Mapping[str, Any], at: str | None) -> list[dict[str, Any]]:
+    """Битый файл: исходники заказа перенесены в Troubles/<заказ>/ при проверке."""
+    info = _mapping(state.get("broken_files"))
+    if not info:
+        return []
+    names = [str(_mapping(item).get("name") or "") for item in _list(info.get("files"))]
+    names = [name for name in names if name]
+    moved = info.get("moved") is True
+    return [_entry(
+        KIND_AUTO, "auto:broken_files_moved", "local",
+        (
+            f"Битый файл: исходники заказа перенесены в {info.get('moved_to') or 'Troubles'}"
+            if moved else "Битый файл: исходники заказа не удалось перенести в Troubles"
+        ),
+        severity=None if moved else "warning",
+        detail=None if moved else str(info.get("move_error") or "") or None,
+        file=names[0] if len(names) == 1 else None,
+        at=at, outcome="moved" if moved else "failed",
+        data={"files": names, "moved_to": info.get("moved_to")},
+    )]
+
+
 def _auto_changes(states: Sequence[tuple[Mapping[str, Any], str | None]]) -> list[dict[str, Any]]:
     seen: set[tuple[str, str, str]] = set()
     result = []
     for state, at in states:
         for entry in (*_guard("color_conversion", lambda: _color_entries(state, at)),
-                      *_guard("files", lambda: _file_auto_entries(state, at))):
+                      *_guard("files", lambda: _file_auto_entries(state, at)),
+                      *_guard("broken_files", lambda: _broken_files_entries(state, at))):
             key = (entry["code"], entry.get("file") or "", entry.get("outcome") or "")
             if key in seen:
                 continue

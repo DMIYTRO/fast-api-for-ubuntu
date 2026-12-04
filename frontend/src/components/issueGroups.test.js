@@ -196,3 +196,10 @@ describe("side rotation message", () => {
     expect(normalizeIssueMessage("back будет автоматически повёрнут на 90°; проверьте").code).toBe("auto_rotate");
   });
 });
+
+describe("broken file message", () => {
+  it("maps the broken-file error to file_broken, not file_unreadable", () => {
+    expect(normalizeIssueMessage("битый файл: не открывается — пришлите файл заново")).toEqual({ code: "file_broken", label: "Битый файл" });
+    expect(normalizeIssueMessage("не удалось прочитать файл: x").code).toBe("file_unreadable");
+  });
+});

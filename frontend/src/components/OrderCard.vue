@@ -4,6 +4,7 @@ import { api } from "../services/api.js";
 import PreviewViewer from "./PreviewViewer.vue";
 import PreviewImage from "./PreviewImage.vue";
 import FileParameters from "./FileParameters.vue";
+import BrokenFileNotice from "./BrokenFileNotice.vue";
 import CorrectionDecision from "./CorrectionDecision.vue";
 import ReturnReasons from "./ReturnReasons.vue";
 import PitStopReport from "./PitStopReport.vue";
@@ -161,6 +162,7 @@ const value = (input, suffix = "") => input != null && input !== "" ? `${input}$
 // Растр без разрешения в файле: мм и DPI неизвестны (72 — заглушка), показываем пиксели.
 const size = (file) => {
   if (!file) return "—";
+  if (file.broken) return "битый файл";
   if (file.resolution_specified === false) {
     // Разрешения в файле нет: пересчёт пикселей при assumed_dpi (как в программах оператора).
     const [w, h] = file.assumed_size_mm || [];
@@ -172,6 +174,7 @@ const size = (file) => {
 };
 const dpi = (file) => {
   if (!file) return "—";
+  if (file.broken) return "битый файл";
   if (file.resolution_specified === false) return "Не указано в файле";
   if (file.pdf_content_type === "vector") return "Вектор";
   const x = file.dpi_x ?? file.pdf_min_dpi ?? file.dpi;
@@ -433,6 +436,7 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
     </div>
     <div v-else class="order-body">
       <section class="preview-column">
+        <BrokenFileNotice :order="order" />
         <p class="section-title">Превью макетов</p>
         <div v-if="customerComment" class="customer-comment" data-testid="customer-comment">
           <span class="customer-comment-label">Комментарий заказчика</span>

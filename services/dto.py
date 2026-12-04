@@ -118,6 +118,12 @@ def file_check_to_dto(
         size = assumed_size_mm(value.width_px, value.height_px, value.assumed_dpi)
         dto["assumed_dpi"] = value.assumed_dpi if size is not None else None
         dto["assumed_size_mm"] = list(size) if size is not None else None
+    if value.broken:
+        # Битый файл (processing/broken_file.py): текст оператору и техническая подробность.
+        dto["broken"] = True
+        dto["broken_reason"] = str(value.broken.get("reason") or "")
+        if value.broken.get("detail"):
+            dto["broken_detail"] = str(value.broken.get("detail"))
     if value.callas_source_fix is not None:
         # Файл собирается из принятого исправления Callas (``pdf_path``), а не из исходника.
         # ``bleed_only`` / ``bleed_only_reasons`` / ``baseline_pdf`` — контракт PitStop и
@@ -203,6 +209,12 @@ def order_check_to_dto(
         result["kit"] = value.kit
     if value.sborka_cancelled is not None:
         result["sborka_cancelled"] = dict(value.sborka_cancelled)
+    if value.broken_files is not None:
+        # Битый файл: исходники заказа перенесены в Troubles/<заказ>/ (services/broken_files.py).
+        result["broken_files"] = {
+            **value.broken_files,
+            "files": [dict(item) for item in value.broken_files.get("files") or ()],
+        }
     if value.color_conversion is not None:
         result["color_conversion"] = value.color_conversion
     if value.prepress is not None:

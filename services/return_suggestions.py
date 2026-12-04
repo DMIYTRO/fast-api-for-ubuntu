@@ -71,6 +71,7 @@ _LOCAL_CODE_SIGNALS: Mapping[str, str] = {
     "tiff_layers": "tiff_layers",
     "tiff_alpha": "tiff_alpha",
     "file_unreadable": "file_unreadable",
+    "file_broken": "file_unreadable",
     "size_mismatch": SIZE_MISMATCH,
     "resolution_missing": SIZE_MISMATCH,
     "pdf_page_size": SIZE_MISMATCH,

@@ -1,4 +1,5 @@
 from collections import defaultdict, deque
+from copy import deepcopy
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 import logging
@@ -58,6 +59,14 @@ from .side_rotation import (
     plan_side_rotation,
 )
 from .models import FileCheck, OrderCheck, has_page_rule_violation, make_size_fix
+from .broken_file import (
+    BROKEN_FILE_MESSAGE,
+    broken_info,
+    failure_detail,
+    file_is_present,
+    is_content_read_failure,
+    pdf_open_failure,
+)
 
 
 logger = logging.getLogger("image_magic.callas")
@@ -155,6 +164,64 @@ def _report(
 def _is_pdf_content(item: FileCheck) -> bool:
     """Содержимое файла — PDF (исходный PDF или принятое исправление растра/PDF)."""
     return item.input_path.suffix.lower() == ".pdf"
+
+
+def _inspect_source_guarded(check: FileCheck, inspect: Callable[[FileCheck], None]) -> None:
+    """Осмотреть исходник клиента; нечитаемый по содержимому файл — битый.
+
+    Сбой чтения, который похож на битый файл (``processing/broken_file.py``), проверяется
+    повторным осмотром того же файла: прошёл — берётся его результат (сбой был временным),
+    снова не прочитан — файл помечается ``broken`` с ошибкой ``BROKEN_FILE_MESSAGE`` без
+    командной строки. Прочие сбои остаются «не удалось прочитать файл: …», как раньше.
+    """
+    snapshot = deepcopy(check)
+
+    def attempt(target: FileCheck) -> tuple[BaseException | None, str | None]:
+        try:
+            inspect(target)
+        except Exception as exc:  # noqa: BLE001 — сбой одного файла не роняет осмотр
+            return exc, None
+        pdf_failure = pdf_open_failure(target.errors) if target.content_path is None else None
+        return None, pdf_failure
+
+    exc, pdf_failure = attempt(check)
+    if exc is None and pdf_failure is None:
+        return
+    looks_broken = (
+        (exc is not None and is_content_read_failure(exc)) or (exc is None and pdf_failure is not None)
+    ) and file_is_present(check.path)
+    if not looks_broken:
+        if exc is not None:
+            check.errors.append(f"не удалось прочитать файл: {exc}")
+        return
+    retry = deepcopy(snapshot)
+    retry_exc, retry_pdf_failure = attempt(retry)
+    if retry_exc is None and retry_pdf_failure is None:
+        logger.warning(
+            "file.read_retry_succeeded file=%s first_error=%s",
+            check.path.name, failure_detail(exc if exc is not None else str(pdf_failure)),
+        )
+        check.__dict__.update(retry.__dict__)
+        return
+    still_broken = (
+        (retry_exc is not None and is_content_read_failure(retry_exc))
+        or (retry_exc is None and retry_pdf_failure is not None)
+    ) and file_is_present(check.path)
+    if not still_broken:
+        check.__dict__.update(retry.__dict__)
+        if retry_exc is not None:
+            check.errors.append(f"не удалось прочитать файл: {retry_exc}")
+        return
+    final = retry_exc if retry_exc is not None else retry_pdf_failure
+    detail = failure_detail(final if final is not None else "")
+    # Частично прочитанные сведения не нужны: файл остаётся как до осмотра + ошибка.
+    check.__dict__.update(deepcopy(snapshot).__dict__)
+    check.errors.append(BROKEN_FILE_MESSAGE)
+    check.broken = broken_info(detail)
+    logger.error(
+        "file.broken order_id=%s file=%s detail=%s",
+        check.parsed.order_id if check.parsed else "-", check.path.name, detail,
+    )
 
 
 def _is_canvas_correction(item: FileCheck) -> bool:
@@ -612,13 +679,7 @@ class BatchProcessor:
 
         def inspect(files: list[FileCheck]) -> None:
             for check in files:
-                try:
-                    if _is_pdf_content(check):
-                        self._inspect_pdf_file(check)
-                    else:
-                        self._inspect_raster_file(check)
-                except Exception as exc:
-                    check.errors.append(f"не удалось прочитать файл: {exc}")
+                _inspect_source_guarded(check, self._inspect_source_file)
 
         if self.auto_bleed is None or self.correction_policy != "auto":
             for (_customer_id, order_id), files in sorted_groups:
@@ -682,13 +743,7 @@ class BatchProcessor:
                 check.parsed = parse_filename(check.path)
             except ValueError as exc:
                 raise ValueError(f"{check.path.name}: {exc}") from exc
-            try:
-                if _is_pdf_content(check):
-                    self._inspect_pdf_file(check)
-                else:
-                    self._inspect_raster_file(check)
-            except Exception as exc:
-                check.errors.append(f"не удалось прочитать файл: {exc}")
+            _inspect_source_guarded(check, self._inspect_source_file)
         keys = {(check.parsed.customer_id, check.parsed.order_id) for check in checks}
         if len(keys) != 1:
             raise ValueError("файлы относятся к разным заказам")
@@ -700,6 +755,13 @@ class BatchProcessor:
         self._validate_order(order)
         self._skip_corrections_for_page_rule(order)
         return order
+
+    def _inspect_source_file(self, check: FileCheck) -> None:
+        """Осмотр файла по его содержимому: PDF или растр."""
+        if _is_pdf_content(check):
+            self._inspect_pdf_file(check)
+        else:
+            self._inspect_raster_file(check)
 
     def _inspect_raster_file(self, check: FileCheck, scopes: Collection[str] = ALL_SCOPES) -> None:
         """Read and validate a raster file (TIFF/JPEG/PNG).
@@ -1308,13 +1370,11 @@ class BatchProcessor:
         check.errors.extend(
             error for error in item.errors if error.startswith(DUPLICATE_NAME_ERROR_PREFIX)
         )
+        if content_path is None:
+            _inspect_source_guarded(check, self._inspect_source_file)
+            return check
         try:
-            if content_path is None:
-                if _is_pdf_content(check):
-                    self._inspect_pdf_file(check)
-                else:
-                    self._inspect_raster_file(check)
-            elif _fix_is_bleed_only(fix if fix is not None else _accepted_fix_state(content_path, item.path)):
+            if _fix_is_bleed_only(fix if fix is not None else _accepted_fix_state(content_path, item.path)):
                 self._inspect_bleed_only_fix(check)
             else:
                 self._inspect_pdf_file(check)
@@ -1534,13 +1594,16 @@ class BatchProcessor:
         """Заказ с нарушением правила страниц возвращается в любом случае: коррекцию его
         файлов не спрашивать (заказ 26237111 ждал решения по TIFF, а проверка упала —
         заказ застрял в ожидании)."""
-        if not has_page_rule_violation(order):
+        broken = any(item.broken for item in order.files)
+        if not broken and not has_page_rule_violation(order):
             return
+        # Заказ с битым файлом (processing/broken_file.py) тоже возвращается целиком.
+        reason = "битого файла" if broken else "числа страниц"
         for item in order.files:
             if item.resample_decision == ResampleDecision.ASK_CONFIRMATION.value:
                 item.resample_decision = ResampleDecision.REJECT.value
                 item.warnings.append(
-                    "коррекция размера не предлагается: заказ возвращается из-за числа страниц"
+                    f"коррекция размера не предлагается: заказ возвращается из-за {reason}"
                 )
 
     @staticmethod

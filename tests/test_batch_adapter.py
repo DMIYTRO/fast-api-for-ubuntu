@@ -386,7 +386,8 @@ def test_corrupt_first_stage_pdf_explains_why_pitstop_skipped(tmp_path):
     order = adapter.scan_and_inspect()[0]
     result = adapter.process_order(order)
     assert result.pdf_path is None
-    assert "не удалось прочитать" in result.pitstop_skipped_reason
+    # Неоткрываемый PDF — битый файл (заказ 26328948): ничего не собирается.
+    assert "битый файл" in result.pitstop_skipped_reason
     assert result.pitstop is None
 
 
