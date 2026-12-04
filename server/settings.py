@@ -424,6 +424,14 @@ class Settings:
     auto_fetch_interval_seconds: float = 300.0
     # Интервал, выбранный оператором в шапке, переживает рестарт (None — не сохранять).
     auto_fetch_state_path: Path | None = None
+    # Уборщик (services/storage_cleanup.py): удаляет из служебных папок входной папки
+    # (Processed, Troubles, Cancelled, PDF, Previews, output_report, .preview-cache)
+    # файлы старше срока хранения.
+    storage_cleanup_enabled: bool = True
+    storage_retention_days: float = 14.0
+    storage_cleanup_interval_seconds: float = 6 * 60 * 60
+    # Дополнительные входные папки (прошлые запуски с другим input_dir); input_dir — всегда.
+    storage_cleanup_extra_roots: tuple[Path, ...] = ()
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -739,6 +747,19 @@ class Settings:
                 else None
             ),
             auto_fetch_enabled=_env_bool("IMAGE_MAGIC_AUTO_FETCH_ENABLED", True),
+            storage_cleanup_enabled=_env_bool("IMAGE_MAGIC_STORAGE_CLEANUP_ENABLED", True),
+            storage_retention_days=_env_float(
+                "IMAGE_MAGIC_STORAGE_RETENTION_DAYS", 14.0, minimum=1.0, maximum=3650.0
+            ),
+            storage_cleanup_interval_seconds=_env_float(
+                "IMAGE_MAGIC_STORAGE_CLEANUP_INTERVAL_HOURS", 6.0, minimum=0.1, maximum=168.0
+            )
+            * 3600,
+            storage_cleanup_extra_roots=tuple(
+                Path(item).expanduser().resolve()
+                for item in os.environ.get("IMAGE_MAGIC_STORAGE_CLEANUP_ROOTS", "").split(os.pathsep)
+                if item.strip()
+            ),
             auto_fetch_state_path=Path(
                 os.environ.get("IMAGE_MAGIC_AUTO_FETCH_STATE_FILE")
                 or PROJECT_DIR / "auto_fetch_state.json"
