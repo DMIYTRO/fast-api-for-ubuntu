@@ -96,6 +96,7 @@ from services.return_preview import (
 from core.preview_cache import full_preview_cache_path, preview_media_type, preview_variants
 from services.repository import InMemoryRunRepository, RunRepository
 from services.event_retention import run_event_retention
+from services.storage_cleanup import ensure_file_log as ensure_cleanup_log, run_storage_cleanup
 
 try:
     from services.sql_repository import SqlRunRepository
@@ -1189,6 +1190,23 @@ def _default_adapter_factory(settings: Settings, callas_fix_service=None):
     )
 
 
+def _storage_cleanup_roots(application: FastAPI) -> list[Path]:
+    """Входные папки для уборщика: основная и дополнительные внутри разрешённых корней."""
+
+    settings = application.state.settings
+    allowed = [Path(root).resolve() for root in application.state.allowed_roots]
+    roots: list[Path] = []
+    for candidate in (application.state.default_input_dir, *settings.storage_cleanup_extra_roots):
+        path = Path(candidate).resolve()
+        if path in roots or not path.is_dir():
+            continue
+        if not any(path == root or root in path.parents for root in allowed):
+            logger.warning("storage_cleanup.root_not_allowed root=%s", path)
+            continue
+        roots.append(path)
+    return roots
+
+
 def create_app(
     *,
     settings: Settings | None = None,
@@ -1285,6 +1303,18 @@ def create_app(
                 run_event_retention(repository, retention_stop),
                 name="image-magic-event-retention",
             )
+        cleanup_task = None
+        if settings.storage_cleanup_enabled:
+            ensure_cleanup_log(Path(settings.log_dir) / "storage-cleanup.log")
+            cleanup_task = asyncio.create_task(
+                run_storage_cleanup(
+                    lambda: _storage_cleanup_roots(application),
+                    retention_stop,
+                    retention_days=settings.storage_retention_days,
+                    interval=settings.storage_cleanup_interval_seconds,
+                ),
+                name="image-magic-storage-cleanup",
+            )
         try:
             yield
         finally:
@@ -1292,6 +1322,8 @@ def create_app(
             retention_stop.set()
             if retention_task is not None:
                 await retention_task
+            if cleanup_task is not None:
+                await cleanup_task
             heartbeat_task.cancel()
             with suppress(asyncio.CancelledError):
                 await heartbeat_task

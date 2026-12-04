@@ -12,7 +12,15 @@
 4 байта ссылки на следующий каталог). Исходник клиента не меняется никогда.
 Копия лежит во временной папке под исходным именем файла (``%f`` в выводе
 ``identify`` остаётся прежним) и переиспользуется, пока у исходника те же
-размер и время изменения. ``core.tool_runner.run_command`` подставляет копию во
+размер и время изменения.
+
+Второй случай (заказ 26329518, 04.12): в каталоге изображения записаны частные теги
+TIFF/IT 34016–34031 с числом значений 0. Photoshop и Pillow файл открывают, а libtiff
+отвечает ``Null count for "Tag 34022"`` и ImageMagick завершается с кодом 1 — файл
+выглядел битым. ``find_zero_count_entries`` находит такие записи (только частные теги
+≥ 32768: стандартный тег без значений копией не исправить), и в копии они убираются из
+таблицы каталога (число записей уменьшается, ссылка на следующий каталог сдвигается
+вслед за таблицей); сами данные изображения не меняются. ``core.tool_runner.run_command`` подставляет копию во
 все вызовы ImageMagick, поэтому отдельные места обработки об этом не знают.
 """
 
@@ -110,6 +118,77 @@ def find_stray_ifd(path: str | os.PathLike[str]) -> tuple[int, int, list[int]] |
     return None
 
 
+#: Частные теги (≥ 32768) с числом значений 0 убираются из каталога в копии.
+_PRIVATE_TAG_MIN = 32768
+
+
+def find_zero_count_entries(path: str | os.PathLike[str]) -> list[tuple[int, bytes, list[int]]]:
+    """Каталоги с частными тегами без значений: ``[(смещение каталога, новый каталог, теги)]``.
+
+    Новый каталог — та же таблица без таких записей, с новым числом записей и прежней
+    ссылкой на следующий каталог, дополненная нулями до прежней длины (записывается на
+    место старого). Пустой список — чинить нечего или файл устроен необычно.
+    """
+    result: list[tuple[int, bytes, list[int]]] = []
+    try:
+        with open(path, "rb") as fh:
+            size = os.fstat(fh.fileno()).st_size
+            head = fh.read(16)
+            if len(head) < 8 or head[:2] not in (b"II", b"MM"):
+                return []
+            e = "<" if head[:2] == b"II" else ">"
+            magic = struct.unpack(e + "H", head[2:4])[0]
+            if magic == 42:
+                big = False
+                offset = struct.unpack(e + "I", head[4:8])[0]
+            elif magic == 43 and len(head) >= 16:
+                big = True
+                offset = struct.unpack(e + "Q", head[8:16])[0]
+            else:
+                return []
+            count_fmt, count_size = ("Q", 8) if big else ("H", 2)
+            entry_size = 20 if big else 12
+            value_count_fmt = "Q" if big else "I"
+            ptr_size = 8 if big else 4
+            seen: set[int] = set()
+            index = 0
+            while offset and index < _MAX_IFDS:
+                if offset in seen or offset + count_size > size:
+                    return []
+                seen.add(offset)
+                fh.seek(offset)
+                count = struct.unpack(e + count_fmt, fh.read(count_size))[0]
+                if not 0 < count <= _MAX_ENTRIES:
+                    return []
+                table = fh.read(count * entry_size)
+                raw_next = fh.read(ptr_size)
+                if len(table) != count * entry_size or len(raw_next) != ptr_size:
+                    return []
+                kept: list[bytes] = []
+                removed: list[int] = []
+                tags: set[int] = set()
+                for i in range(count):
+                    entry = table[i * entry_size : (i + 1) * entry_size]
+                    tag = struct.unpack(e + "H", entry[:2])[0]
+                    tags.add(tag)
+                    values = struct.unpack(e + value_count_fmt, entry[4 : 4 + struct.calcsize(value_count_fmt)])[0]
+                    if values == 0 and tag >= _PRIVATE_TAG_MIN:
+                        removed.append(tag)
+                    else:
+                        kept.append(entry)
+                if not _IMAGE_TAGS <= tags:
+                    break  # дальше — каталог без изображения, его обрезает find_stray_ifd
+                if removed:
+                    block = struct.pack(e + count_fmt, len(kept)) + b"".join(kept) + raw_next
+                    old_length = count_size + count * entry_size + ptr_size
+                    result.append((offset, block + b"\0" * (old_length - len(block)), removed))
+                offset = struct.unpack(e + ("Q" if big else "I"), raw_next)[0]
+                index += 1
+    except (OSError, struct.error):
+        return []
+    return result
+
+
 def readable_tiff(path: str | os.PathLike[str]) -> str | None:
     """Путь читаемой копии TIFF или ``None``, если исходник читается как есть."""
     source = os.fspath(path)
@@ -135,9 +214,9 @@ def readable_tiff(path: str | os.PathLike[str]) -> str | None:
 
 def _make_copy(source: str, key: tuple[str, int, int]) -> str | None:
     stray = find_stray_ifd(source)
-    if stray is None:
+    compact = find_zero_count_entries(source)
+    if stray is None and not compact:
         return None
-    next_field, index, tags = stray
     digest = hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:24]
     base = repair_dir()
     target_dir = base / digest
@@ -153,11 +232,27 @@ def _make_copy(source: str, key: tuple[str, int, int]) -> str | None:
                 shutil.copyfileobj(src, out, 1024 * 1024)
                 out.flush()
                 check = find_stray_ifd(tmp_name)
-                if check is None or check[0] != next_field:
+                if (check is None) != (stray is None) or (
+                    check is not None and stray is not None and check[0] != stray[0]
+                ) or find_zero_count_entries(tmp_name) != compact:
                     raise OSError("исходник изменился во время копирования")
-                out.seek(next_field)
-                width = 8 if _is_bigtiff(tmp_name) else 4
-                out.write(b"\0" * width)
+                for ifd_offset, block, _tags in compact:
+                    out.seek(ifd_offset)
+                    out.write(block)
+                if stray is not None:
+                    # Таблицы каталогов до обрезаемого не сдвигаются: сжатие пишет
+                    # каталог на прежнее место, ссылка на следующий — сразу за таблицей.
+                    next_field = stray[0]
+                    for ifd_offset, block, tags in compact:
+                        old_end = ifd_offset + len(block)
+                        if ifd_offset < next_field < old_end:
+                            width = 8 if _is_bigtiff(tmp_name) else 4
+                            entry = 20 if width == 8 else 12
+                            count_size = 8 if width == 8 else 2
+                            old_count = (len(block) - count_size - width) // entry
+                            next_field = ifd_offset + count_size + (old_count - len(tags)) * entry
+                    out.seek(next_field)
+                    out.write(b"\0" * (8 if _is_bigtiff(tmp_name) else 4))
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(tmp_name, target)
@@ -168,11 +263,17 @@ def _make_copy(source: str, key: tuple[str, int, int]) -> str | None:
                 pass
             raise
     except OSError as exc:
-        logger.warning("tiff.stray_ifd_copy_failed path=%s error=%s", source, exc)
+        logger.warning("tiff.repair_copy_failed path=%s error=%s", source, exc)
         return None
-    logger.warning(
-        "tiff.stray_ifd_stripped path=%s ifd=%s tags=%s copy=%s", source, index, tags, target
-    )
+    if stray is not None:
+        logger.warning(
+            "tiff.stray_ifd_stripped path=%s ifd=%s tags=%s copy=%s", source, stray[1], stray[2], target
+        )
+    if compact:
+        logger.warning(
+            "tiff.zero_count_tags_stripped path=%s tags=%s copy=%s",
+            source, sorted({tag for _o, _b, tags in compact for tag in tags}), target,
+        )
     return str(target)
 
 

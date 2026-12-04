@@ -139,3 +139,75 @@ def test_copy_is_reused_until_source_changes(tmp_path):
 
     _make_tiff(source)  # клиент пересохранил файл без лишнего каталога
     assert readable_tiff(source) is None
+
+
+def _add_zero_count_tags(path: Path, tags=(34016, 34022, 34031)) -> None:
+    """Частные теги TIFF/IT без значений в каталоге изображения, как в заказе 26329518.
+
+    Каталог переписывается в конец файла (с добавленными записями, по порядку тегов),
+    заголовок указывает на новый; ссылки записей на данные остаются прежними.
+    """
+    data = bytearray(path.read_bytes())
+    e = "<" if data[:2] == b"II" else ">"
+    offset = struct.unpack(e + "I", data[4:8])[0]
+    count = struct.unpack(e + "H", data[offset : offset + 2])[0]
+    entries = [bytes(data[offset + 2 + 12 * i : offset + 14 + 12 * i]) for i in range(count)]
+    next_ifd = data[offset + 2 + 12 * count : offset + 6 + 12 * count]
+    entries += [struct.pack(e + "HHII", tag, 1, 0, 0) for tag in tags]  # BYTE, 0 значений
+    entries.sort(key=lambda entry: struct.unpack(e + "H", entry[:2])[0])
+    if len(data) % 2:
+        data += b"\0"
+    new_at = len(data)
+    data += struct.pack(e + "H", len(entries)) + b"".join(entries) + bytes(next_ifd)
+    data[4:8] = struct.pack(e + "I", new_at)
+    path.write_bytes(bytes(data))
+
+
+@pytest.mark.skipif(MAGICK is None, reason="нужен ImageMagick")
+def test_zero_count_private_tags_are_dropped_in_copy(tmp_path):
+    source = tmp_path / "order-face.tif"
+    _make_tiff(source)
+    assert tiff_repair.find_zero_count_entries(source) == []
+    _add_zero_count_tags(source)
+    before = _sha(source)
+
+    found = tiff_repair.find_zero_count_entries(source)
+    assert [tags for _offset, _block, tags in found] == [[34016, 34022, 34031]]
+
+    raw = subprocess.run([MAGICK, "identify", "-ping", str(source)], capture_output=True)
+    if raw.returncode == 0:
+        pytest.skip("эта сборка libtiff принимает теги без значений")
+
+    result = run_command(
+        [MAGICK, "identify", "-ping", "-format", "%w %h %f\n", str(source)],
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.split() == ["40", "30", "order-face.tif"]
+    assert _sha(source) == before  # исходник клиента не меняется
+    copy = Path(readable_tiff(source))
+    assert tiff_repair.find_zero_count_entries(copy) == []
+    assert copy.stat().st_size == source.stat().st_size
+
+
+@pytest.mark.skipif(MAGICK is None, reason="нужен ImageMagick")
+def test_zero_count_tags_and_stray_ifd_are_repaired_together(tmp_path):
+    source = tmp_path / "order-face.tif"
+    _make_tiff(source)
+    _add_zero_count_tags(source)
+    _append_stray_ifd(source)
+    assert find_stray_ifd(source) is not None
+    copy = Path(readable_tiff(source))
+    assert find_stray_ifd(copy) is None
+    assert tiff_repair.find_zero_count_entries(copy) == []
+    result = run_command(
+        [MAGICK, "identify", "-format", "%w %h\n", str(source)],
+        capture_output=True, text=True, check=True,
+    )
+    assert result.stdout.split() == ["40", "30"]
+
+
+def test_zero_count_standard_tags_are_not_touched(tmp_path):
+    source = tmp_path / "x.tif"
+    _make_tiff(source) if MAGICK else pytest.skip("нужен ImageMagick")
+    _add_zero_count_tags(source, tags=(305,))  # Software без значений — стандартный тег
+    assert tiff_repair.find_zero_count_entries(source) == []

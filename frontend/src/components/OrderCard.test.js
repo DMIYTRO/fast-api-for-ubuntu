@@ -758,3 +758,20 @@ describe("OrderCard broken file", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("OrderCard source type icons", () => {
+  it("shows one icon per source type next to the order number", () => {
+    const host = mount({
+      order_id: "5", status: "passed",
+      files: [
+        { id: "1", filename: "5-face.tif", side: "face" },
+        { id: "2", filename: "5-back.tif", side: "back" },
+        { id: "3", filename: "5-extra.pdf", source_folder: "CorelDRAW" },
+      ],
+    });
+
+    const icons = host.querySelectorAll(".order-title-line .source-type-icon");
+    expect([...icons].map((icon) => icon.querySelector("text").textContent)).toEqual(["TIF", "CDR"]);
+    expect(icons[0].getAttribute("title")).toBe("Исходник TIFF: 5-face.tif, 5-back.tif");
+  });
+});
