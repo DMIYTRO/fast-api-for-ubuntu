@@ -63,8 +63,13 @@ def member_rank(status: Any) -> int:
     return 3
 
 
+#: Не «активные» заказы: отданы оператором или отменены клиентом в Sborka (у отменённого
+#: нет карточки — заказ 26331792, 04.12: комплект из трёх отменённых показывался головой).
+INACTIVE_STATUSES = HANDED_OFF_STATUSES | {"cancelled"}
+
+
 def is_active(order: Mapping[str, Any]) -> bool:
-    return str(order.get("status") or "") not in HANDED_OFF_STATUSES
+    return str(order.get("status") or "") not in INACTIVE_STATUSES
 
 
 def aggregate_id_of(key: Any, order: Mapping[str, Any]) -> str:

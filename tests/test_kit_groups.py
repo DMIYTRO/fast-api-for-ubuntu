@@ -89,6 +89,19 @@ class PureTests(unittest.TestCase):
         self.assertEqual(everything["kits"][2]["status"], "returned_for_rework")
         self.assertIn("36056:301", everything["grouped_order_ids"])
 
+    def test_cancelled_orders_are_not_active(self):
+        # Заказ 26331792, 04.12: все заказы комплекта отменены клиентом — головы нет.
+        cancelled = [summary("100", "cancelled"), summary("101", "cancelled"), summary("102", "cancelled")]
+        result = build_kit_groups(cancelled, KITS, active_only=True)
+        self.assertEqual(result, {"kits": [], "grouped_order_ids": []})
+        # Часть отменена: голова есть, но отменённых нет среди строк, статус и «Вернуть» — по живым.
+        mixed = [summary("100", "cancelled"), summary("101", "warning"), summary("102", "cancelled")]
+        kit = build_kit_groups(mixed, KITS)["kits"][0]
+        self.assertEqual((kit["active"], kit["status"], kit["counts"]["cancelled"]), (1, "warning", 2))
+        self.assertEqual(kit["return_head_id"], "36056:101")
+        rows = sorted_active_members(kit_members(mixed, KITS, "100"), KITS)
+        self.assertEqual([row["order_id"] for row in rows], ["101"])
+
     def test_members_sorting_filter_and_page(self):
         orders = [
             summary("100", "passed"),
