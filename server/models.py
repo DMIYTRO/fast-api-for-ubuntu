@@ -339,3 +339,35 @@ class OrderAction(Base):
     )
 
     order_result: Mapped[OrderResult] = relationship(back_populates="actions")
+
+
+class ReviewPdfUpload(Base):
+    __tablename__ = "review_pdf_uploads"
+    __table_args__ = (
+        Index("uq_review_pdf_uploads_order_action", "order_action_id", unique=True),
+        Index("ix_review_pdf_uploads_source_path", "source_path"),
+        Index("ix_review_pdf_uploads_ready", "status", "next_attempt_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uuid_hex)
+    order_action_id: Mapped[int] = mapped_column(
+        ForeignKey("order_actions.id", ondelete="CASCADE"), nullable=False
+    )
+    pdf_revision_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("pdf_revisions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source_path: Mapped[str] = mapped_column(Text, nullable=False)
+    snapshot_path: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    remote_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    sha256: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    change_codes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    issue_codes_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="pending", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+    next_attempt_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    capture_attempt_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    lease_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    uploaded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
