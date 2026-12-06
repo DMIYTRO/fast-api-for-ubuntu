@@ -10,6 +10,7 @@ import threading
 import uuid
 
 import pymupdf
+from PIL import Image
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Callable, Collection, Mapping, Optional, Sequence
 
@@ -24,6 +25,7 @@ from core.preview_generator import generate_preview
 from core.preview_cache import full_preview_cache_path, preview_work_dir
 from core.resampler import canvas_image, resample_image, rotate_image
 from core.share_tempdir import share_temp_dir, sweep_stale_temp_dirs
+from core.tiff_repair import readable_tiff
 from core.tool_runner import run_command
 from config.profiles import DEFAULT_PROFILE, PrePressProfile
 from .resample_policy import (
@@ -306,6 +308,8 @@ def _flatten_for_pdf(item: FileCheck, source_image_path: str, flat_path: Path):
         flatten_tiff_transparency(Path(source_image_path), opaque_path, item.colorspace)
         item.transparency_flattened = True
         source_image_path = str(opaque_path)
+    if item.path.suffix.lower() in {".tif", ".tiff"} and readable_tiff(item.path):
+        item.processing_actions.append({"kind": "repair_tiff"})
     return source_image_path, flattened
 
 
@@ -322,14 +326,27 @@ def _convert_raster_page(
     item: FileCheck, source_image_path: str, page_path: Path, dpi_arg: str | float, strip_icc_cmyk: bool
 ) -> None:
     """Растр → одностраничный PDF ImageMagick: то же DPI, без перевода цвета."""
+    strip_icc = strip_icc_cmyk and (item.colorspace or "").upper() == "CMYK"
     convert_image_to_pdf(
         source_image_path,
         str(page_path),
         dpi=dpi_arg,
         compression="none",
         ignore_tiff_layers=item.tiff_layer_count == 1,
-        strip_icc=strip_icc_cmyk and (item.colorspace or "").upper() == "CMYK",
+        strip_icc=strip_icc,
     )
+    if strip_icc and _raster_has_icc(source_image_path):
+        item.processing_actions.append({"kind": "strip_icc"})
+
+
+def _raster_has_icc(path: str) -> bool:
+    if Path(path).suffix.lower() in {".tif", ".tiff"}:
+        path = readable_tiff(path) or path
+    try:
+        with Image.open(path) as image:
+            return bool(image.info.get("icc_profile"))
+    except (OSError, Image.DecompressionBombError):
+        return False
 
 
 def build_raster_source_pdf(source: Path | str, target: Path | str, *, strip_icc_cmyk: bool = False) -> FileCheck:
@@ -2070,8 +2087,6 @@ class BatchProcessor:
                     "kind": "side_rotation", "degrees": item.side_rotation_degrees,
                     "side": ref.expected_side, "method": "imagemagick",
                 })
-            if self.strip_icc_cmyk and (item.colorspace or "").upper() == "CMYK":
-                item.processing_actions.append({"kind": "strip_icc"})
             _record_flatten(item, flattened)
             converted[item.path] = str(page_path)
             page_pdfs.append(str(page_path))

@@ -121,6 +121,7 @@ class ForcedPrintBuild:
     color_conversion: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
     assessment: LowDpiAssessment | None = None
+    change_codes: set[int] = field(default_factory=set)
 
 
 def _number(value: str) -> float:

@@ -837,6 +837,7 @@ class RunCoordinator:
         current_pdf_revision: int | None = None,
         current_pdf_sha256: str | None = None,
         confirm_failed_processing: bool = False,
+        print_change_codes: list[int] | None = None,
     ) -> dict[str, Any]:
         """Persist paths/status after a deliberate operator file transition."""
         with self._lock:
@@ -874,6 +875,8 @@ class RunCoordinator:
                     *updated.get("processing_errors", []), *errors
                 ]
                 updated["passed"] = False
+            if print_change_codes is not None:
+                updated["print_change_codes"] = print_change_codes
             attach_issue_groups(updated)
             updated["status"] = status
             self._commit_order_locked(
@@ -920,6 +923,7 @@ class RunCoordinator:
         pitstop_baseline: dict[str, Any] | None = None,
         invalidate_pitstop_baseline: bool = False,
         created_by_action: str | None = None,
+        pdf_change_codes: list[int] | None = None,
         clear_side_alignment: bool = False,
     ) -> dict[str, Any]:
         """Replace the production PDF with a re-checked revision.
@@ -968,6 +972,8 @@ class RunCoordinator:
             updated["revision_check"] = {"errors": errors or [], "warnings": warnings or []}
             if color_conversion is not None:
                 updated["color_conversion"] = color_conversion
+            if pdf_change_codes is not None:
+                updated["current_pdf_change_codes"] = pdf_change_codes
             if prepress is not None:
                 updated["prepress"] = prepress
             if pitstop_baseline is not None and updated.get("pitstop_baseline") is None:

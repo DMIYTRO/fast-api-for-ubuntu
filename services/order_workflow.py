@@ -51,6 +51,9 @@ from .forced_print import (
 )
 from .overprint import has_blocking_overprint, overprint_block
 from .pdf_routing import completed_status, pdf_root_for, route_pdf
+from .print_change_codes import (
+    ChangeCode, callas_state_codes, color_codes, pdf_change_codes, printed_change_codes,
+)
 from .print_summary import kit_incomplete_message, pdf_in_print, print_summary
 from .pdf_revision_validation import readable_pdf, validate_pdf_revision
 from .broken_files import has_broken_files
@@ -205,6 +208,7 @@ class OrderWorkflowService:
         bleed_only: bool = False,
         prebuilt: ForcedPrintBuild | None = None,
         created_by_action: str | None = None,
+        applied_change_codes: set[int] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any] | None, int, str]:
         """Validate a candidate before replacing the current PDF and its status.
 
@@ -233,6 +237,12 @@ class OrderWorkflowService:
             conversion = convert_rgb_to_cmyk(
                 candidate, self.pdf_color_converter, str(order.get("order_id") or "order")
             )
+        revision_codes = set(applied_change_codes or ())
+        if prebuilt is not None:
+            revision_codes.update(prebuilt.change_codes)
+        elif callas_fix:
+            revision_codes.update(pdf_change_codes(order))
+        revision_codes.update(color_codes(conversion))
         prepress = None
         if prebuilt is not None and prebuilt.prepress is not None:
             prepress = dict(prebuilt.prepress)
@@ -383,6 +393,7 @@ class OrderWorkflowService:
                     errors=list(inspection.errors), warnings=list(inspection.warnings),
                     preview_paths=previews,
                     color_conversion=conversion,
+                    pdf_change_codes=sorted(revision_codes),
                     prepress=prepress,
                     pitstop_baseline=captured_baseline,
                     invalidate_pitstop_baseline=not callas_fix,
@@ -1717,10 +1728,15 @@ class OrderWorkflowService:
                                 )
                                 accepted_callas_fix = reviewed_pdf is not None
                             if reviewed_pdf is not None:
+                                change_codes = (
+                                    callas_state_codes(fix_state) if accepted_callas_fix
+                                    else {ChangeCode.USE_TIFF_COMPOSITE}
+                                )
                                 order, reviewed_pitstop, reviewed_revision, reviewed_sha256 = self.recheck_pdf_revision(
                                     run, order, reviewed_pdf,
                                     callas_fix=accepted_callas_fix,
                                     bleed_only=accepted_callas_fix and accepted_bleed_only,
+                                    applied_change_codes=change_codes,
                                 )
                                 previous_order = deepcopy(order)
                                 if order["status"] not in {"passed", "warning"}:
@@ -1863,6 +1879,12 @@ class OrderWorkflowService:
                     print_verified = action == "print" and pdf_in_print(transition.pdf_path)
                     try:
                         upload_paths: list[Path] = []
+                        change_codes = None
+                        if action == "print":
+                            change_codes = printed_change_codes(transition_order)
+                            published_sha = ((fix_state or {}).get("published") or {}).get("sha256")
+                            if published_sha and published_sha == transition_order.get("current_pdf_sha256"):
+                                change_codes = sorted(set(change_codes) | callas_state_codes(fix_state))
                         self.coordinator.apply_file_transition(
                             run["id"],
                             aggregate_id,
@@ -1874,6 +1896,7 @@ class OrderWorkflowService:
                             current_pdf_revision=reviewed_revision,
                             current_pdf_sha256=reviewed_sha256,
                             confirm_failed_processing=command.confirm_failed_processing,
+                            print_change_codes=change_codes,
                         )
                         prepress_result = None
                         if batch_prepress_result is not None and order_id in batch_order_ids:

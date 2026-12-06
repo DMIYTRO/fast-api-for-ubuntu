@@ -30,6 +30,7 @@ from services.resolution_relief import relief_for_pdf
 from services.domain import OrderStatus
 from services.callas_fix import source_signature_matches
 from services.callas_source_fix import STALE_SOURCE_WARNING, mark_applied
+from services.print_change_codes import file_change_codes
 from services.forced_print import (
     ForcedPrintBuild,
     ForcedPrintBuildError,
@@ -668,12 +669,15 @@ class BatchProcessorAdapter:
                 f"Итоговый PDF не собран: {exc}. Заказ не отправлен в печать."
             ) from exc
         warnings = [*order.warnings, *(warning for item in order.files for warning in item.warnings)]
+        from services.dto import file_check_to_dto
+
         return ForcedPrintBuild(
             pdf_path=pdf_path,
             prepress=order.prepress,
             color_conversion=order.color_conversion,
             warnings=warnings,
             assessment=assessment,
+            change_codes=set().union(*(file_change_codes(file_check_to_dto(item)) for item in order.files)),
         )
 
     def process_order(self, order: OrderCheck) -> OrderArtifacts:

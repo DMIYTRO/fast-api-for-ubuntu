@@ -48,6 +48,7 @@ class PrintAfterFixTests(CallasFixApiTests):
         self.fix_and_accept(run_id)
         order = self.order(run_id)
         self.assertEqual(order["status"], "passed", order)
+        self.assertNotIn("print_change_codes", order)
         prepared = self.client.post("/api/orders/prepare-print", json={"run_id": run_id, "order_ids": ["1001"]})
         self.assertEqual(prepared.status_code, 200, prepared.text)
         self.assertEqual(prepared.json()["items"][0]["status"], "prepared", prepared.json())
@@ -57,6 +58,10 @@ class PrintAfterFixTests(CallasFixApiTests):
         self.assertEqual(order["pdf_path"], str(printed))
         self.assertEqual(order["current_pdf_revision"], 1)
         self.assertEqual(order["color_conversion"]["status"], "converted")
+        self.assertEqual(order["print_change_codes"], [101, 201])
+        repository = self.client.app.state.coordinator.repository
+        stored = next(iter(repository.get_run(run_id)["orders"].values()))
+        self.assertEqual(stored["print_change_codes"], [101, 201])
         self.assertFalse((self.root / "PDF" / "sample.pdf").exists())
         self.assertFalse((self.root / "PDF" / "Rework" / "sample.pdf").exists())
 
@@ -98,6 +103,7 @@ class PrintAfterFixTests(CallasFixApiTests):
         prepared = self.client.post("/api/orders/prepare-print", json={"run_id": run_id, "order_ids": ["1001"]})
         item = prepared.json()["items"][0]
         self.assertEqual((item["status"], item["code"]), ("error", "pdf_missing"))
+        self.assertNotIn("print_change_codes", self.order(run_id))
         self.assertIn(pdf.name, item["message"])
         self.assertNotEqual(self.order(run_id)["status"], "accepted_for_print")
 
@@ -119,6 +125,7 @@ class PrintAfterFixTests(CallasFixApiTests):
         order = self.wait_print(run_id)
         self.assertEqual(order["status"], "accepted_for_print", order)
         self.assertEqual((self.root / "PDF" / "Print" / "sample.pdf").read_bytes(), before)
+        self.assertEqual(order["print_change_codes"], [])
 
     def test_fix_waiting_for_approval_is_reported_as_blocker(self):
         run_id = self.make_run()

@@ -43,6 +43,7 @@ from core.fix_compare import FixCompareError, build_fix_comparison
 from services.callas.errors import CallasError
 from services.callas_bleed import BLEED_PLAN_KEY, TRIM_METRIC_VERSION, bleed_only_verdict, profile_bleed_mm
 from services.pdf_routing import STATUS_FOLDERS
+from services.print_change_codes import file_change_codes
 
 logger = logging.getLogger(__name__)
 
@@ -454,6 +455,7 @@ class CallasFixService:
         return {
             "pages": list(pages),
             "profile": profile,
+            "icc_removed": record.get("icc_removed") is True,
             "message": (
                 f"Перед исправлением RGB переведён в CMYK (стр. {page_text})"
                 + (f" профилем «{profile}»" if profile else "")
@@ -484,8 +486,11 @@ class CallasFixService:
         job_id = f"fix-{uuid4().hex[:16]}"
         try:
             source_pdf = pdf
+            raster_change_codes = []
             if is_raster_source(pdf):
-                source_pdf = self._build_source_pdf(pdf, directory, strip_icc_cmyk=strip_icc_cmyk)
+                source_pdf, raster_change_codes = self._build_source_pdf(
+                    pdf, directory, strip_icc_cmyk=strip_icc_cmyk
+                )
                 state["source_pdf"] = SOURCE_PDF_NAME
                 if plan.requires_cmyk and self._rgb_converter is None:
                     self._require_no_rgb(source_pdf, plan.cmyk_reason)
@@ -534,6 +539,8 @@ class CallasFixService:
             summary["callas"] = callas_summary
             summary["callas_status"] = result.status
             summary["plan_key"] = plan.key
+            if raster_change_codes:
+                summary["raster_change_codes"] = raster_change_codes
             # Оборот виден оператору при любом плане (шрифты, обтравка, сжатие картинок…),
             # коррекция размера сравнивает все страницы ради вердикта ``bleed_only``.
             extra_pages = self._compare_extra_pages(
@@ -604,13 +611,15 @@ class CallasFixService:
             self._cleanup_job(job_id)
         return state
 
-    def _build_source_pdf(self, raster: Path, directory: Path, *, strip_icc_cmyk: bool) -> Path:
+    def _build_source_pdf(
+        self, raster: Path, directory: Path, *, strip_icc_cmyk: bool
+    ) -> tuple[Path, list[int]]:
         """``source.pdf`` из растрового исходника; сам растр не меняется."""
         directory.mkdir(parents=True, exist_ok=True)
         target = directory / SOURCE_PDF_NAME
         temporary = directory / f".source.{uuid4().hex[:8]}.tmp.pdf"
         try:
-            self._raster_to_pdf(raster, temporary, strip_icc_cmyk=strip_icc_cmyk)
+            check = self._raster_to_pdf(raster, temporary, strip_icc_cmyk=strip_icc_cmyk)
             if not temporary.is_file() or temporary.stat().st_size == 0:
                 raise CallasFixError(
                     f"Не удалось собрать PDF из растра {raster.name}: ImageMagick не вернул файл.",
@@ -626,7 +635,11 @@ class CallasFixService:
             ) from exc
         finally:
             temporary.unlink(missing_ok=True)
-        return target
+        from processing.models import FileCheck
+        from services.dto import file_check_to_dto
+
+        codes = file_change_codes(file_check_to_dto(check)) if isinstance(check, FileCheck) else set()
+        return target, sorted(codes)
 
     def _compare_extra_pages(
         self,
@@ -765,6 +778,8 @@ class CallasFixService:
             # Контракт для повторной проверки и PitStop: только поля дорисованы →
             # содержимое проверяется по ``baseline_pdf`` (PDF стороны до исправления).
             "bleed_only": summary.get("bleed_only") is True,
+            "raster_change_codes": summary.get("raster_change_codes") or [],
+            "rgb_converted": summary.get("rgb_converted"),
             "bleed_only_reasons": [str(reason) for reason in summary.get("bleed_only_reasons") or ()],
             "baseline_pdf": str(baseline_pdf_for(pdf)),
         }
