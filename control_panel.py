@@ -1388,6 +1388,7 @@ def create_app(
             if settings.sborka_enabled
             else None
         ),
+        review_upload_enabled=settings.review_upload_enabled,
         preview_uploader=build_ftp_preview_uploader(
             PROJECT_DIR / "sborka_ftp_credentials.json",
             timeout=settings.sborka_timeout_seconds,

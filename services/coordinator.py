@@ -29,6 +29,8 @@ from .callas_source_fix import ORDER_CHANGED_MESSAGE, mark_applied
 from .customer_preview import public_customer_preview
 from .domain import OrderStatus, RunStatus, validate_operator_transition
 from .dto import order_check_to_dto
+from .print_change_codes import callas_codes
+from .review_upload_policy import review_issue_codes
 from .issue_groups import attach_issue_groups
 from .kit_groups import summaries_from_run
 from .repository import (
@@ -691,9 +693,12 @@ class RunCoordinator:
                 raise InvalidRunStateError(
                     "этот режим проверки не поддерживает исправленный PDF исходника"
                 )
+            previous_order = context.run["orders"].get(stored_key) or {}
         replacement = reinspect(item, content_path)
         if content_path is not None:
-            mark_applied(replacement, fix or {})
+            fix = dict(fix or {})
+            fix["review_issue_codes"] = review_issue_codes(previous_order, callas_codes(fix.get("plan"), fix))
+            mark_applied(replacement, fix)
         with self._lock:
             current = self._waiting_source_file_locked(run_id, order_id, source_path)
             if current[0] is not context or current[2] is not order or current[4] is not item:
@@ -837,6 +842,7 @@ class RunCoordinator:
         current_pdf_revision: int | None = None,
         current_pdf_sha256: str | None = None,
         confirm_failed_processing: bool = False,
+        print_change_codes: list[int] | None = None,
     ) -> dict[str, Any]:
         """Persist paths/status after a deliberate operator file transition."""
         with self._lock:
@@ -874,6 +880,8 @@ class RunCoordinator:
                     *updated.get("processing_errors", []), *errors
                 ]
                 updated["passed"] = False
+            if print_change_codes is not None:
+                updated["print_change_codes"] = print_change_codes
             attach_issue_groups(updated)
             updated["status"] = status
             self._commit_order_locked(
@@ -920,6 +928,8 @@ class RunCoordinator:
         pitstop_baseline: dict[str, Any] | None = None,
         invalidate_pitstop_baseline: bool = False,
         created_by_action: str | None = None,
+        pdf_change_codes: list[int] | None = None,
+        pdf_review_issue_codes: list[str] | None = None,
         clear_side_alignment: bool = False,
     ) -> dict[str, Any]:
         """Replace the production PDF with a re-checked revision.
@@ -968,6 +978,10 @@ class RunCoordinator:
             updated["revision_check"] = {"errors": errors or [], "warnings": warnings or []}
             if color_conversion is not None:
                 updated["color_conversion"] = color_conversion
+            if pdf_change_codes is not None:
+                updated["current_pdf_change_codes"] = pdf_change_codes
+            if pdf_review_issue_codes is not None:
+                updated["current_pdf_review_issue_codes"] = pdf_review_issue_codes
             if prepress is not None:
                 updated["prepress"] = prepress
             if pitstop_baseline is not None and updated.get("pitstop_baseline") is None:

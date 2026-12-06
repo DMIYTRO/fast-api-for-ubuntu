@@ -76,6 +76,8 @@ class FakeCoordinator:
     def apply_file_transition(self, _run_id, _order_id, **values):
         self.transitions.append(values["status"])
         self.order["status"] = values["status"]
+        if values.get("print_change_codes") is not None:
+            self.order["print_change_codes"] = values["print_change_codes"]
 
     def restore_order_snapshot(self, _run_id, _order_id, previous):
         self.order.clear()
@@ -812,6 +814,7 @@ class OrderWorkflowTests(unittest.TestCase):
 
         self.assertEqual(result["items"][0]["status"], "error")
         self.assertEqual(self.order["status"], "passed")
+        self.assertNotIn("print_change_codes", self.order)
         with self.database.session_factory() as session:
             action = session.scalar(select(OrderAction))
             self.assertEqual(action.status, "failed")

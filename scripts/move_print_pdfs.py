@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 import fcntl
 import logging
 from logging.handlers import RotatingFileHandler
@@ -18,7 +19,11 @@ import time
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from server.database import Database
+from server.settings import Settings
 from services.order_fetch import commit_noreplace
+from services.review_upload_queue import print_path_has_review_hold
+from sqlalchemy.exc import SQLAlchemyError
 
 SOURCE = Path("/mnt/shared/inputFolders/PDF/Print")
 DESTINATION = Path("/mnt/work20/WORK/PDF_VIZ_LIST")
@@ -33,8 +38,13 @@ def signature(info: os.stat_result) -> Signature:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def move_pdf(source: Path, destination: Path, observed: Signature) -> None:
+def move_pdf(
+    source: Path, destination: Path, observed: Signature,
+    *, hold: Callable[[Path], bool] | None = None,
+) -> None:
     target = destination / source.name
+    if hold is not None and hold(source):
+        return
     temporary = None
     try:
         with source.open("rb") as original:
@@ -57,7 +67,7 @@ def move_pdf(source: Path, destination: Path, observed: Signature) -> None:
                     raise OSError("Размер копии отличается от размера оригинала")
             if signature(os.fstat(original.fileno())) != observed:
                 return
-        if signature(source.lstat()) != observed:
+        if signature(source.lstat()) != observed or (hold is not None and hold(source)):
             return
         commit_noreplace(temporary, target)
         if target.stat().st_size != observed[2] or signature(source.lstat()) != observed:
@@ -69,7 +79,10 @@ def move_pdf(source: Path, destination: Path, observed: Signature) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def scan(source: Path, destination: Path, previous: dict[Path, Signature]) -> dict[Path, Signature]:
+def scan(
+    source: Path, destination: Path, previous: dict[Path, Signature],
+    *, hold: Callable[[Path], bool] | None = None,
+) -> dict[Path, Signature]:
     current = {}
     for path in source.iterdir():
         if path.suffix.lower() != ".pdf":
@@ -81,10 +94,10 @@ def scan(source: Path, destination: Path, previous: dict[Path, Signature]) -> di
             observed = signature(info)
             current[path] = observed
             if previous.get(path) == observed:
-                move_pdf(path, destination, observed)
+                move_pdf(path, destination, observed, hold=hold)
         except FileExistsError:
             logger.warning("Файл %s уже есть в %s, исходник сохранён", path.name, destination)
-        except OSError as exc:
+        except (OSError, SQLAlchemyError) as exc:
             logger.error("Ошибка переноса %s: %s", path, exc)
     return current
 
@@ -99,6 +112,12 @@ def main() -> int:
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
     logger.setLevel(logging.INFO)
+    settings = Settings.from_env()
+    database = Database(settings.database_url) if settings.review_upload_enabled else None
+
+    def review_hold(path: Path) -> bool:
+        with database.session_factory() as session:
+            return print_path_has_review_hold(session, path.resolve())
 
     with LOG_PATH.with_suffix(".lock").open("a") as lock:
         try:
@@ -118,7 +137,9 @@ def main() -> int:
                 )
                 if "//10.20.2.20/a" not in mount.splitlines():
                     raise OSError(f"Шара //10.20.2.20/a недоступна через {DESTINATION}")
-                previous = scan(args.source, DESTINATION, previous)
+                previous = scan(
+                    args.source, DESTINATION, previous, hold=review_hold if database else None,
+                )
             except (OSError, subprocess.CalledProcessError) as exc:
                 logger.error("Обход папки пропущен: %s", exc)
                 previous = {}

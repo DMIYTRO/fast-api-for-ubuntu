@@ -283,6 +283,7 @@ class Settings:
     sborka_api_dir: Path = _default_sborka_api_dir()
     sborka_timeout_seconds: int = 20
     sborka_enabled: bool = False
+    review_upload_enabled: bool = False
     # Схема послепечатной обработки, загруженная заказчиком
     # (https://sborka.ua/preview/<filename>-preview.png, services/customer_preview.py).
     sborka_customer_preview_enabled: bool = True
@@ -523,6 +524,7 @@ class Settings:
             sborka_timeout_seconds=max(
                 1, int(os.environ.get("IMAGE_MAGIC_SBORKA_TIMEOUT_SECONDS", "20"))
             ),
+            review_upload_enabled=_env_bool("IMAGE_MAGIC_REVIEW_UPLOAD_ENABLED", False),
             sborka_enabled=_env_bool(
                 "IMAGE_MAGIC_SBORKA_ENABLED",
                 (

@@ -8,6 +8,7 @@ their own, subtly different file-moving rules.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import errno
 import filecmp
@@ -102,6 +103,7 @@ class FileLifecycle:
         *,
         conflict_strategy: str = "fail",
         allow_failed: bool = False,
+        before_pdf_move: Callable[[Path], None] | None = None,
     ) -> FileTransition:
         """Move a checked order into the internal print staging.
 
@@ -127,7 +129,10 @@ class FileLifecycle:
             *( (preview, self.processed_preview_dir / preview.name) for preview in previews ),
         ]
         pdf_size = pdf.stat().st_size
-        completed = self._move_all(moves, conflict_strategy=conflict_strategy)
+        completed = self._move_all(
+            moves, conflict_strategy=conflict_strategy,
+            before_moves={pdf: before_pdf_move} if before_pdf_move else None,
+        )
         transition = self._transition_from_moves(order, completed)
         self._verify_in_print(transition, pdf_size)
         return transition
@@ -264,31 +269,39 @@ class FileLifecycle:
         *,
         reuse_identical: bool = False,
         conflict_strategy: str = "fail",
+        before_moves: dict[Path, Callable[[Path], None]] | None = None,
     ) -> list[tuple[Path, Path, bool]]:
         planned = list(moves)
         destinations = [destination for _, destination in planned]
         if len(set(destinations)) != len(destinations):
             raise FileLifecycleError("В заказе есть файлы с одинаковым именем.")
         resolved: list[tuple[Path, Path, bool]] = []
+        replaced: list[Path] = []
         for source, destination in planned:
             target = destination
             reused = False
             # An already processed order can legitimately point at the final
-            # destination.  Treat that move as a no-op: with the replace
-            # strategy, unlinking the destination would also delete source.
+            # destination. Treat that move as a no-op.
             if source.resolve() == destination.resolve():
-                resolved.append((source, destination, True))
-                continue
-            if destination.exists():
+                reused = True
+            elif destination.exists():
                 if reuse_identical and filecmp.cmp(source, destination, shallow=False):
                     reused = True
                 elif conflict_strategy == "replace":
-                    destination.unlink()
+                    replaced.append(destination)
                 elif conflict_strategy == "rename":
                     target = FileLifecycle._next_available_destination(destination)
                 else:
                     raise FileConflictError(source, destination)
             resolved.append((source, target, reused))
+
+        if before_moves:
+            for source, destination, _ in resolved:
+                callback = before_moves.get(source)
+                if callback is not None:
+                    callback(destination)
+        for destination in replaced:
+            destination.unlink(missing_ok=True)
 
         completed: list[tuple[Path, Path, bool]] = []
         try:

@@ -383,6 +383,7 @@ class BaselineFixTests(CallasFixApiTests):
             time.sleep(0.05)
         order = self.stored_order(run_id)
         self.assertEqual(order["status"], "accepted_for_print")
+        self.assertEqual(order["print_change_codes"], [202])
         self.assertEqual(self.pitstop.calls, 1)
         self.assertTrue(self.issue(order["pitstop"], 1150)["hidden_by_baseline"])
         self.assertEqual(order["pitstop"]["verdict"], "passed")

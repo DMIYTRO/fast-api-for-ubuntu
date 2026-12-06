@@ -45,6 +45,7 @@ class ServerDatabaseTests(unittest.TestCase):
                     "pdf_revisions",
                     "pitstop_checks",
                     "pitstop_issues",
+                    "review_pdf_uploads",
                 },
             )
             database.dispose()
@@ -58,10 +59,11 @@ class ServerDatabaseTests(unittest.TestCase):
             tables = set(inspect(database.engine).get_table_names())
             self.assertIn("alembic_version", tables)
             self.assertIn("check_runs", tables)
+            self.assertIn("review_pdf_uploads", tables)
             with database.engine.connect() as connection:
                 self.assertEqual(
                     connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0006_pitstop_fix_baseline",
+                    "0007_review_pdf_uploads",
                 )
             database.dispose()
 
@@ -79,7 +81,7 @@ class ServerDatabaseTests(unittest.TestCase):
             with reopened.engine.connect() as connection:
                 self.assertEqual(
                     connection.scalar(text("SELECT version_num FROM alembic_version")),
-                    "0006_pitstop_fix_baseline",
+                    "0007_review_pdf_uploads",
                 )
             reopened.dispose()
 

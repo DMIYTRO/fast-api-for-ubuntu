@@ -7,6 +7,7 @@ After=network-online.target remote-fs.target
 Type=exec
 User=ubuntu
 WorkingDirectory=/home/ubuntu/v2-web-platform-FastApi
+EnvironmentFile=-/etc/image-magic/review-upload.env
 ExecStart=/home/ubuntu/v2-web-platform-FastApi/.venv/bin/python /home/ubuntu/v2-web-platform-FastApi/scripts/move_print_pdfs.py
 Restart=on-failure
 RestartSec=15s

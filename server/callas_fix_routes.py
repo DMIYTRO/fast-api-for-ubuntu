@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from core.preview_cache import preview_media_type
 from server.errors import APIError
 from services.callas_bleed import order_fix_context, summary_bleed_only
+from services.print_change_codes import callas_state_codes
 from services.callas_fix import (
     CallasFixError,
     CallasFixService,
@@ -238,6 +239,7 @@ def create_callas_fix_router(*, protected: Callable[..., Any], resolve_order: Re
                                 request.app.state.order_workflow.recheck_pdf_revision(
                                     run, order, candidate, callas_fix=True,
                                     bleed_only=summary_bleed_only(state),
+                                    applied_change_codes=callas_state_codes(state),
                                 )
                             )
                             service.mark_published(pdf, sha256=sha256, revision=revision)
