@@ -5,13 +5,12 @@ from __future__ import annotations
 from ftplib import FTP, all_errors
 import hashlib
 import json
-import logging
 from pathlib import Path
 from typing import Callable
 
 
-logger = logging.getLogger("image_magic.ftp")
 FTP_ERRORS = (OSError, *all_errors)
+CHUNK_SIZE = 1024 * 1024
 
 
 class ReviewUploadRetryable(RuntimeError):
@@ -23,8 +22,10 @@ class ReviewUploadConflict(RuntimeError):
 
 
 class FtpReviewUploader:
-    def __init__(self, host: str, username: str, password: str, *, timeout: int = 20,
-                 ftp_factory: Callable[[], FTP] = FTP) -> None:
+    def __init__(
+        self, host: str, username: str, password: str, *, timeout: int = 20,
+        ftp_factory: Callable[[], FTP] = FTP,
+    ) -> None:
         self.host, self.username, self.password = host, username, password
         self.timeout, self.ftp_factory = timeout, ftp_factory
 
@@ -32,9 +33,17 @@ class FtpReviewUploader:
         path = Path(path)
         if not path.is_file():
             raise ReviewUploadRetryable(f"Не найден PDF для отправки: {path.name}")
-        if not remote_name or remote_name in {".", ".."} or "/" in remote_name or "\\" in remote_name:
-            raise ValueError("Имя PDF для FTP должно быть одним именем файла")
-        expected = path.read_bytes()
+        if (
+            not remote_name
+            or remote_name in {".", ".."}
+            or "/" in remote_name
+            or "\\" in remote_name
+            or "\r" in remote_name
+            or "\n" in remote_name
+            or Path(remote_name).suffix.lower() != ".pdf"
+        ):
+            raise ValueError("Имя для FTP должно быть безопасным именем PDF")
+        snapshot = self._snapshot(path)
         try:
             ftp = self._connect()
         except ReviewUploadRetryable:
@@ -44,24 +53,18 @@ class FtpReviewUploader:
                 f"Не удалось подключиться к FTP для отправки {remote_name}"
             ) from exc
         try:
-            existing = self._remote_bytes(ftp, remote_name)
-            if existing is not None:
-                if self._digest(existing) == self._digest(expected):
-                    return
-                if not retry:
+            existing = self._compare_remote(ftp, remote_name, snapshot)
+            if existing.state == "same":
+                return
+            if existing.state == "different":
+                if not retry or not existing.is_prefix:
                     raise ReviewUploadConflict(f"В Sborka уже есть другой файл {remote_name}")
-                # A retry is allowed to replace an incomplete file only when its
-                # bytes are a prefix of the queued source; unrelated bytes conflict.
-                if not expected.startswith(existing):
-                    raise ReviewUploadConflict(f"В Sborka уже есть другой файл {remote_name}")
-            elif not retry:
-                # Without RETR, existing names cannot safely be distinguished from
-                # missing ones, so refuse to overwrite when SIZE reports presence.
-                size = self._remote_size(ftp, remote_name)
-                if size is not None:
-                    raise ReviewUploadRetryable(
-                        f"Не удалось проверить существующий файл {remote_name}; повторите отправку"
-                    )
+            elif existing.state == "present_unverified":
+                raise ReviewUploadRetryable(
+                    f"Не удалось проверить существующий файл {remote_name}; повторная отправка небезопасна"
+                )
+            elif existing.state == "indeterminate":
+                raise ReviewUploadRetryable(f"Не удалось проверить имя {remote_name} в Sborka")
             try:
                 with path.open("rb") as source:
                     ftp.storbinary(f"STOR {remote_name}", source)
@@ -69,7 +72,7 @@ class FtpReviewUploader:
                 raise ReviewUploadRetryable(
                     f"Передача {remote_name} прервалась; повторите отправку"
                 ) from exc
-            if not self._verify_after_store(ftp, remote_name, expected):
+            if not self._verify_after_store(ftp, remote_name, snapshot):
                 raise ReviewUploadRetryable(
                     f"FTP не подтвердил полный размер {remote_name}; повторите отправку"
                 )
@@ -115,53 +118,104 @@ class FtpReviewUploader:
         raise ReviewUploadRetryable("FTP-папка inbox/review недоступна") from failures[-1]
 
     @staticmethod
-    def _remote_bytes(ftp: FTP, name: str) -> bytes | None:
-        chunks: list[bytes] = []
+    def _compare_remote(ftp: FTP, name: str, snapshot: "_Snapshot") -> "_RemoteState":
+        digest = hashlib.sha256()
+        offset = 0
+        is_prefix = True
         try:
-            ftp.retrbinary(f"RETR {name}", chunks.append)
+            def consume(chunk: bytes) -> None:
+                nonlocal offset, is_prefix
+                digest.update(chunk)
+                if is_prefix:
+                    is_prefix = snapshot.matches(offset, chunk)
+                offset += len(chunk)
+
+            ftp.retrbinary(f"RETR {name}", consume, blocksize=CHUNK_SIZE)
         except all_errors as exc:
-            # Only an explicit not-found response means absence; other protocol
-            # errors make the result ambiguous and are handled via SIZE below.
-            if isinstance(exc, all_errors[0]) and str(exc).startswith("550"):
-                return None
-            size = FtpReviewUploader._remote_size(ftp, name)
-            if size is None:
-                return None
-            raise ReviewUploadRetryable(f"Не удалось проверить файл {name} в Sborka") from exc
-        return b"".join(chunks)
+            if offset == 0 and _explicit_not_found(exc):
+                return _RemoteState("absent")
+            size_state, size = FtpReviewUploader._remote_size(ftp, name)
+            if size_state == "present":
+                if size == snapshot.size:
+                    return _RemoteState("present_unverified")
+                return _RemoteState("different", is_prefix=False)
+            if offset == 0 and size_state == "absent":
+                return _RemoteState("absent")
+            if size_state == "unsupported":
+                # RETR failed for a reason other than an explicit missing name,
+                # and SIZE cannot resolve it. Treat the remote state as unknown.
+                return _RemoteState("indeterminate")
+            return _RemoteState("indeterminate")
+        if offset == snapshot.size and digest.hexdigest() == snapshot.digest:
+            return _RemoteState("same")
+        return _RemoteState("different", is_prefix=is_prefix and offset < snapshot.size)
 
     @staticmethod
-    def _remote_size(ftp: FTP, name: str) -> int | None:
+    def _remote_size(ftp: FTP, name: str) -> tuple[str, int | None]:
         try:
             size = ftp.size(name)
-            return int(size) if size is not None else None
+            return ("present", int(size)) if size is not None else ("unsupported", None)
         except all_errors as exc:
-            if isinstance(exc, all_errors[0]) and str(exc).startswith("550"):
-                return None
-            # SIZE is optional on FTP servers; None means unavailable.
-            return None
+            if _explicit_not_found(exc):
+                return "absent", None
+            if _unsupported(exc):
+                return "unsupported", None
+            return "indeterminate", None
 
     @staticmethod
-    def _verify_after_store(ftp: FTP, name: str, expected: bytes) -> bool:
+    def _verify_after_store(ftp: FTP, name: str, snapshot: "_Snapshot") -> bool:
         try:
             actual_size = ftp.size(name)
         except all_errors:
             actual_size = None
-        if actual_size is not None and int(actual_size) != len(expected):
+        if actual_size is not None and int(actual_size) != snapshot.size:
             return False
         try:
-            actual = FtpReviewUploader._remote_bytes(ftp, name)
+            state = FtpReviewUploader._compare_remote(ftp, name, snapshot)
         except ReviewUploadRetryable:
-            actual = None
-        if actual is not None:
-            return FtpReviewUploader._digest(actual) == FtpReviewUploader._digest(expected)
-        # STOR's successful completion reply is the strongest available signal
-        # when this server consumes files and disallows RETR/SIZE.
-        return actual_size is None
+            state = _RemoteState("indeterminate")
+        if state.state == "same":
+            return True
+        # Once STOR received a successful final FTP response, exact SIZE plus a
+        # server denying RETR is sufficient according to the receiver contract.
+        return actual_size is not None and int(actual_size) == snapshot.size and state.state == "present_unverified"
 
     @staticmethod
-    def _digest(value: bytes) -> str:
-        return hashlib.sha256(value).hexdigest()
+    def _snapshot(path: Path) -> "_Snapshot":
+        digest = hashlib.sha256()
+        size = 0
+        with path.open("rb") as source:
+            while chunk := source.read(CHUNK_SIZE):
+                digest.update(chunk)
+                size += len(chunk)
+        return _Snapshot(path, size, digest.hexdigest())
+
+
+class _Snapshot:
+    def __init__(self, path: Path, size: int, digest: str) -> None:
+        self.path, self.size, self.digest = path, size, digest
+
+    def matches(self, offset: int, chunk: bytes) -> bool:
+        with self.path.open("rb") as source:
+            source.seek(offset)
+            return source.read(len(chunk)) == chunk
+
+
+class _RemoteState:
+    def __init__(self, state: str, *, is_prefix: bool = False) -> None:
+        self.state, self.is_prefix = state, is_prefix
+
+
+def _explicit_not_found(exc: BaseException) -> bool:
+    message = str(exc).strip()
+    return isinstance(exc, all_errors[0]) and message.startswith("550") and any(
+        marker in message.lower() for marker in ("not found", "no such", "does not exist", "cannot find")
+    )
+
+
+def _unsupported(exc: BaseException) -> bool:
+    message = str(exc).strip().lower()
+    return message.startswith(("500", "501", "502", "504"))
 
 
 def build_ftp_review_uploader(credentials_path: Path, *, timeout: int = 20) -> FtpReviewUploader:

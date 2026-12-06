@@ -12,25 +12,29 @@ from services.ftp_review_uploader import (
 
 
 class FakeFtp:
-    def __init__(self, files=None, *, interrupt=False, no_retr=False):
+    def __init__(self, files=None, *, interrupt=False, no_retr=False, size_unsupported=False):
         self.files = dict(files or {})
         self.calls = []
         self.interrupt = interrupt
         self.no_retr = no_retr
+        self.size_unsupported = size_unsupported
 
     def connect(self, host, timeout): self.calls.append(("connect", host, timeout))
     def login(self, username, password): self.calls.append(("login", username, password))
     def cwd(self, directory):
         self.calls.append(("cwd", directory))
         if directory == "inbox/review": raise error_perm("550 jailed")
-    def retrbinary(self, command, callback):
+    def retrbinary(self, command, callback, blocksize=8192):
         self.calls.append(("retr", command))
-        if self.no_retr: raise error_perm("550 retrieval disabled")
+        if self.no_retr: raise error_perm("550 Permission denied")
         name = command.removeprefix("RETR ")
         if name not in self.files: raise error_perm("550 not found")
-        callback(self.files[name])
+        payload = self.files[name]
+        for offset in range(0, len(payload), blocksize):
+            callback(payload[offset:offset + blocksize])
     def size(self, name):
         self.calls.append(("size", name))
+        if self.size_unsupported: raise error_perm("502 SIZE unsupported")
         if name not in self.files: raise error_perm("550 not found")
         return len(self.files[name])
     def storbinary(self, command, source):
@@ -86,6 +90,51 @@ def test_unrelated_remote_bytes_are_conflict_even_on_retry(tmp_path: Path):
     source.write_bytes(b"complete-pdf")
     ftp = FakeFtp({"order.pdf": b"unrelated"})
     with pytest.raises(ReviewUploadConflict):
+        uploader(lambda: ftp).upload(source, "order.pdf", retry=True)
+    assert not any(call[0] == "stor" for call in ftp.calls)
+
+
+def test_same_size_remote_file_with_retr_denied_is_not_overwritten_on_retry(tmp_path: Path):
+    source = tmp_path / "ready.pdf"
+    source.write_bytes(b"complete-pdf")
+    ftp = FakeFtp({"order.pdf": b"unrelated!!!"}, no_retr=True)
+    with pytest.raises(ReviewUploadRetryable):
+        uploader(lambda: ftp).upload(source, "order.pdf", retry=True)
+    assert not any(call[0] == "stor" for call in ftp.calls)
+
+
+def test_successful_store_accepts_exact_size_when_retr_is_denied(tmp_path: Path):
+    source = tmp_path / "ready.pdf"
+    source.write_bytes(b"complete-pdf")
+    ftp = FakeFtp(no_retr=True)
+    uploader(lambda: ftp).upload(source, "order.pdf")
+    assert ftp.files["order.pdf"] == b"complete-pdf"
+
+
+def test_retries_incomplete_prefix_under_same_final_name(tmp_path: Path):
+    source = tmp_path / "ready.pdf"
+    source.write_bytes(b"complete-pdf")
+    ftp = FakeFtp({"order.pdf": b"complete-"})
+    uploader(lambda: ftp).upload(source, "order.pdf", retry=True)
+    assert ftp.files["order.pdf"] == b"complete-pdf"
+    assert ("stor", "STOR order.pdf") in ftp.calls
+
+
+@pytest.mark.parametrize("name", ["order.txt", "../order.pdf", "order\n.pdf", "order\r.pdf"])
+def test_rejects_non_pdf_or_unsafe_remote_basename(tmp_path: Path, name: str):
+    source = tmp_path / "ready.pdf"
+    source.write_bytes(b"complete-pdf")
+    ftp = FakeFtp()
+    with pytest.raises(ValueError):
+        uploader(lambda: ftp).upload(source, name)
+    assert not any(call[0] == "stor" for call in ftp.calls)
+
+
+def test_unknown_retr_and_size_state_is_not_treated_as_absent(tmp_path: Path):
+    source = tmp_path / "ready.pdf"
+    source.write_bytes(b"complete-pdf")
+    ftp = FakeFtp({"order.pdf": b"other"}, no_retr=True, size_unsupported=True)
+    with pytest.raises(ReviewUploadRetryable):
         uploader(lambda: ftp).upload(source, "order.pdf", retry=True)
     assert not any(call[0] == "stor" for call in ftp.calls)
 
