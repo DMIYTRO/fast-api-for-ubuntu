@@ -25,7 +25,7 @@ from sqlalchemy import desc, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from server.models import OrderAction, OrderResult
+from server.models import OrderAction, OrderResult, PdfRevision
 
 from .coordinator import RunCoordinator
 from .domain import validate_operator_transition
@@ -54,6 +54,8 @@ from .pdf_routing import completed_status, pdf_root_for, route_pdf
 from .print_change_codes import (
     ChangeCode, callas_state_codes, color_codes, pdf_change_codes, printed_change_codes,
 )
+from .review_upload_policy import review_change_codes, review_issue_codes
+from .review_upload_queue import enqueue_review_upload, print_path_has_review_hold
 from .print_summary import kit_incomplete_message, pdf_in_print, print_summary
 from .pdf_revision_validation import readable_pdf, validate_pdf_revision
 from .broken_files import has_broken_files
@@ -113,6 +115,7 @@ class OrderWorkflowService:
         prepress_sender: Callable[[str | list[str], str | None], dict[str, Any]] | None = None,
         rework_sender: Callable[[str, str, str, bool, str], dict[str, Any]] | None = None,
         preview_uploader: Callable[[list[Path]], list[str]] | None = None,
+        review_upload_enabled: bool = False,
         reviewed_pdf_pitstop_service_factory: Callable[[Path, str], Any] | None = None,
         pdf_merger: Callable[[Any, Path, str], None] | None = None,
         pdf_page_extractor: Callable[[Path, int, Path, str], None] | None = None,
@@ -153,6 +156,7 @@ class OrderWorkflowService:
         self.prepress_sender = prepress_sender
         self.rework_sender = rework_sender
         self.preview_uploader = preview_uploader
+        self.review_upload_enabled = review_upload_enabled
         self.reviewed_pdf_pitstop_service_factory = reviewed_pdf_pitstop_service_factory
         self.pdf_merger = pdf_merger
         self.pdf_page_extractor = pdf_page_extractor
@@ -394,6 +398,11 @@ class OrderWorkflowService:
                     preview_paths=previews,
                     color_conversion=conversion,
                     pdf_change_codes=sorted(revision_codes),
+                    pdf_review_issue_codes=(
+                        sorted(set(order.get("current_pdf_review_issue_codes") or ())
+                               | set(review_issue_codes(order, applied_change_codes or set())))
+                        if callas_fix else []
+                    ),
                     prepress=prepress,
                     pitstop_baseline=captured_baseline,
                     invalidate_pitstop_baseline=not callas_fix,
@@ -819,11 +828,53 @@ class OrderWorkflowService:
         try:
             return method(order, conflict_strategy=conflict_strategy, **extra)
         except TypeError as exc:
+            if "before_pdf_move" in extra:
+                raise
             if "conflict_strategy" not in str(exc) and not any(
                 key in str(exc) for key in extra
             ):
                 raise
             return method(order)
+
+    @staticmethod
+    def _check_review_hold(session: Session, path: Path) -> None:
+        if print_path_has_review_hold(session, path):
+            raise FileLifecycleError(
+                f"PDF {path.name} готовится к фоновой выгрузке в «Сборку». Повторите действие чуть позже."
+            )
+
+    def _reserve_review_pdf(
+        self, session: Session, action: OrderAction, target: Path,
+        order: dict[str, Any], change_codes: list[int],
+    ) -> None:
+        """Hold the exact Print destination before its contents become visible to the mover."""
+        target = target.resolve()
+        self._check_review_hold(session, target)
+        codes = review_change_codes(change_codes)
+        if codes:
+            issue_codes = sorted(
+                set(order.get("current_pdf_review_issue_codes") or ())
+                | set(review_issue_codes(order, codes))
+            )
+            revision_id = session.scalar(
+                select(PdfRevision.id).where(
+                    PdfRevision.order_result_id == action.order_result_id,
+                    PdfRevision.revision_number == order.get("current_pdf_revision"),
+                )
+            )
+            enqueue_review_upload(
+                session,
+                order_action_id=action.id,
+                pdf_revision_id=revision_id,
+                source_path=target,
+                remote_name=target.name,
+                sha256=order.get("current_pdf_sha256"),
+                change_codes=codes,
+                issue_codes=issue_codes,
+            )
+        # Release the DB transaction before SMB moves or network calls. The job
+        # becomes visible to the upload worker only when the action is prepared.
+        session.commit()
 
     @staticmethod
     def _return_preview_upload_paths(
@@ -1659,6 +1710,7 @@ class OrderWorkflowService:
                         add_result(self._busy_result(order_id, action, active))
                         continue
                     forced_build_info: dict[str, Any] | None = None
+                    change_codes = None
                     forced_source_order = deepcopy(order) if builds_pdf else None
                     try:
                         transition_order = order
@@ -1728,7 +1780,7 @@ class OrderWorkflowService:
                                 )
                                 accepted_callas_fix = reviewed_pdf is not None
                             if reviewed_pdf is not None:
-                                change_codes = (
+                                applied_codes = (
                                     callas_state_codes(fix_state) if accepted_callas_fix
                                     else {ChangeCode.USE_TIFF_COMPOSITE}
                                 )
@@ -1736,7 +1788,7 @@ class OrderWorkflowService:
                                     run, order, reviewed_pdf,
                                     callas_fix=accepted_callas_fix,
                                     bleed_only=accepted_callas_fix and accepted_bleed_only,
-                                    applied_change_codes=change_codes,
+                                    applied_change_codes=applied_codes,
                                 )
                                 previous_order = deepcopy(order)
                                 if order["status"] not in {"passed", "warning"}:
@@ -1744,6 +1796,22 @@ class OrderWorkflowService:
                                         "Исправленный PDF содержит ошибки и не отправлен в печать."
                                     )
                                 transition_order = order
+
+                        review_options: dict[str, Any] = {}
+                        if action == "print":
+                            change_codes = printed_change_codes(transition_order)
+                            published_sha = ((fix_state or {}).get("published") or {}).get("sha256")
+                            if published_sha and published_sha == transition_order.get("current_pdf_sha256"):
+                                change_codes = sorted(set(change_codes) | callas_state_codes(fix_state))
+                            if self.review_upload_enabled:
+                                def reserve_review_pdf(target: Path) -> None:
+                                    self._reserve_review_pdf(
+                                        session, action_record, target, transition_order, change_codes
+                                    )
+
+                                review_options["before_pdf_move"] = reserve_review_pdf
+                        elif self.review_upload_enabled and transition_order.get("pdf_path"):
+                            self._check_review_hold(session, Path(transition_order["pdf_path"]).resolve())
 
                         lifecycle = self.lifecycle_factory(
                             Path(run["options"]["input_path"])
@@ -1754,6 +1822,7 @@ class OrderWorkflowService:
                             else lifecycle.return_for_rework,
                             transition_order,
                             command.conflict_strategy,
+                            **review_options,
                             **(
                                 {"allow_failed": True}
                                 if forced_print and transition_order.get("status") == "error"
@@ -1879,12 +1948,6 @@ class OrderWorkflowService:
                     print_verified = action == "print" and pdf_in_print(transition.pdf_path)
                     try:
                         upload_paths: list[Path] = []
-                        change_codes = None
-                        if action == "print":
-                            change_codes = printed_change_codes(transition_order)
-                            published_sha = ((fix_state or {}).get("published") or {}).get("sha256")
-                            if published_sha and published_sha == transition_order.get("current_pdf_sha256"):
-                                change_codes = sorted(set(change_codes) | callas_state_codes(fix_state))
                         self.coordinator.apply_file_transition(
                             run["id"],
                             aggregate_id,
