@@ -1,0 +1,16 @@
+[Unit]
+Description=Move completed Print PDFs to PDF_VIZ_LIST
+Wants=network-online.target
+After=network-online.target remote-fs.target
+
+[Service]
+Type=exec
+User=ubuntu
+WorkingDirectory=/home/ubuntu/v2-web-platform-FastApi
+ExecStart=/home/ubuntu/v2-web-platform-FastApi/.venv/bin/python /home/ubuntu/v2-web-platform-FastApi/scripts/move_print_pdfs.py
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target
