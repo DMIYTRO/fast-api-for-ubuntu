@@ -1,0 +1,20 @@
+[Unit]
+Description=Upload prepared review PDFs to Sborka
+Wants=network-online.target
+After=network-online.target remote-fs.target
+
+[Service]
+Type=exec
+User=ubuntu
+WorkingDirectory=/home/ubuntu/v2-web-platform-FastApi
+EnvironmentFile=-/etc/image-magic/review-upload.env
+StateDirectory=image-magic/review-pdfs
+StateDirectoryMode=0750
+UMask=0077
+ExecStart=/home/ubuntu/v2-web-platform-FastApi/.venv/bin/python /home/ubuntu/v2-web-platform-FastApi/scripts/upload_review_pdfs.py --spool /var/lib/image-magic/review-pdfs
+Restart=on-failure
+RestartSec=15s
+TimeoutStopSec=30s
+
+[Install]
+WantedBy=multi-user.target
