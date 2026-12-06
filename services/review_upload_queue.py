@@ -41,25 +41,20 @@ def enqueue_review_upload(
 
 def print_path_has_review_hold(session: Session, path: Path) -> bool:
     """Whether the path is reserved by a pending action or a ready upload."""
-    rows = session.execute(
-        select(ReviewPdfUpload.status, OrderAction.status, ReviewPdfUpload.created_at)
-        .join(OrderAction, OrderAction.id == ReviewPdfUpload.order_action_id)
-        .where(ReviewPdfUpload.source_path == str(path))
-    ).all()
-    now = _now()
-    return any(
-        (action_status == "pending" and created_at is not None and created_at.replace(tzinfo=timezone.utc) >= now - timedelta(hours=1))
-        or (action_status == "prepared" and status in {"pending", "retry", "uploading"}
-            and not _has_snapshot(session, path))
-        for status, action_status, created_at in rows
+    job = ReviewPdfUpload
+    action = OrderAction
+    active_capture = (
+        (action.status == "prepared")
+        & job.snapshot_path.is_(None)
+        & job.status.in_(("pending", "retry", "uploading"))
     )
-
-
-def _has_snapshot(session: Session, path: Path) -> bool:
-    return session.scalar(select(ReviewPdfUpload.id).where(
-        ReviewPdfUpload.source_path == str(path),
-        ReviewPdfUpload.snapshot_path.is_not(None),
-    ).limit(1)) is not None
+    preparing = (action.status == "pending") & (job.created_at >= _now() - timedelta(hours=1))
+    return session.scalar(
+        select(job.id)
+        .join(action, action.id == job.order_action_id)
+        .where(job.source_path == str(path), preparing | active_capture)
+        .limit(1)
+    ) is not None
 
 
 def claim_review_upload(
@@ -73,7 +68,7 @@ def claim_review_upload(
         .join(OrderAction, OrderAction.id == ReviewPdfUpload.order_action_id)
         .where(OrderAction.status == "prepared")
         .where(ReviewPdfUpload.status.in_(("pending", "retry", "uploading")))
-        .where(ReviewPdfUpload.next_attempt_at <= now + timedelta(seconds=1))
+        .where(ReviewPdfUpload.next_attempt_at <= now)
         .where((ReviewPdfUpload.lease_until.is_(None)) | (ReviewPdfUpload.lease_until <= now))
         .where(ReviewPdfUpload.snapshot_path.is_(None) if capture else ReviewPdfUpload.snapshot_path.is_not(None))
         .order_by(ReviewPdfUpload.created_at, ReviewPdfUpload.id)
@@ -106,6 +101,7 @@ def mark_review_upload_captured(
     row.status, row.lease_until = "pending", None
     row.next_attempt_at = now
     row.updated_at = now
+    row.last_error = None
 
 
 def mark_review_upload_uploaded(session: Session, job_id: str, *, now: datetime | None = None) -> None:
@@ -126,7 +122,8 @@ def retry_review_upload(
     row = session.get(ReviewPdfUpload, job_id)
     if row is None:
         raise KeyError(job_id)
-    delay = min(max_delay_seconds, base_delay_seconds * (2 ** max(0, row.attempt_count - 1)))
+    attempts = row.capture_attempt_count if row.snapshot_path is None else row.attempt_count
+    delay = min(max_delay_seconds, base_delay_seconds * (2 ** min(30, max(0, attempts - 1))))
     row.status, row.last_error = "retry", error
     row.next_attempt_at = now + timedelta(seconds=delay)
     row.lease_until, row.updated_at = None, now

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from server.models import Base, CheckRun, OrderAction, OrderResult, ReviewPdfUpload
@@ -38,7 +38,7 @@ def test_enqueue_idempotence_and_conflicting_reservation(db, tmp_path):
     with factory.begin() as session:
         enqueue_review_upload(session, order_action_id=action_id, source_path=path,
                               remote_name="fixed.pdf", sha256=None, change_codes=[3], issue_codes=["A"])
-        first_id = session.scalar(__import__('sqlalchemy').select(ReviewPdfUpload.id))
+        first_id = session.scalar(select(ReviewPdfUpload.id))
     with factory.begin() as session:
         enqueue_review_upload(session, order_action_id=action_id, source_path=path,
                               remote_name="fixed.pdf", sha256=None, change_codes=[3], issue_codes=["A"])
@@ -52,11 +52,11 @@ def test_enqueue_idempotence_and_conflicting_reservation(db, tmp_path):
 
 def test_capture_claim_then_upload_claim_and_retry_durability(db, tmp_path):
     factory, action_id = db
-    now = datetime.now(timezone.utc)
     path = tmp_path / "fixed.pdf"
     with factory.begin() as session:
         enqueue_review_upload(session, order_action_id=action_id, source_path=path,
                               remote_name="fixed.pdf", sha256=None, change_codes=[], issue_codes=[])
+    now = datetime.now(timezone.utc)
     with factory.begin() as session:
         job = claim_review_upload(session, capture=True, now=now)
         assert job is not None and job.capture_attempt_count == 1 and job.attempt_count == 0
@@ -98,3 +98,24 @@ def test_path_hold_released_after_capture_for_prepared_action(db, tmp_path):
     with factory() as session:
         assert not print_path_has_review_hold(session, path)
 
+
+
+
+def test_older_snapshot_does_not_release_a_new_reservation_for_same_path(db, tmp_path):
+    factory, action_id = db
+    path = tmp_path / "fixed.pdf"
+    with factory.begin() as session:
+        enqueue_review_upload(session, order_action_id=action_id, source_path=path,
+                              remote_name=path.name, sha256=None, change_codes=[501], issue_codes=[])
+        session.flush()
+        first = session.scalar(select(ReviewPdfUpload))
+        mark_review_upload_captured(session, first.id, tmp_path / "copy.pdf", "b" * 64)
+        second = OrderAction(
+            order_result_id=session.get(OrderAction, action_id).order_result_id, action="print", status="prepared"
+        )
+        session.add(second)
+        session.flush()
+        enqueue_review_upload(session, order_action_id=second.id, source_path=path,
+                              remote_name=path.name, sha256=None, change_codes=[101], issue_codes=[])
+    with factory() as session:
+        assert print_path_has_review_hold(session, path)

@@ -72,7 +72,8 @@ class FtpReviewUploader:
                 raise ReviewUploadRetryable(
                     f"Передача {remote_name} прервалась; повторите отправку"
                 ) from exc
-            if not self._verify_after_store(ftp, remote_name, snapshot):
+            size_state, actual_size = self._remote_size(ftp, remote_name)
+            if size_state == "present" and actual_size != snapshot.size:
                 raise ReviewUploadRetryable(
                     f"FTP не подтвердил полный размер {remote_name}; повторите отправку"
                 )
@@ -161,24 +162,6 @@ class FtpReviewUploader:
             if _unsupported(exc):
                 return "unsupported", None
             return "indeterminate", None
-
-    @staticmethod
-    def _verify_after_store(ftp: FTP, name: str, snapshot: "_Snapshot") -> bool:
-        try:
-            actual_size = ftp.size(name)
-        except all_errors:
-            actual_size = None
-        if actual_size is not None and int(actual_size) != snapshot.size:
-            return False
-        try:
-            state = FtpReviewUploader._compare_remote(ftp, name, snapshot)
-        except ReviewUploadRetryable:
-            state = _RemoteState("indeterminate")
-        if state.state == "same":
-            return True
-        # Once STOR received a successful final FTP response, exact SIZE plus a
-        # server denying RETR is sufficient according to the receiver contract.
-        return actual_size is not None and int(actual_size) == snapshot.size and state.state == "present_unverified"
 
     @staticmethod
     def _snapshot(path: Path) -> "_Snapshot":

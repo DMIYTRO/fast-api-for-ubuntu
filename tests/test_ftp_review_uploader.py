@@ -148,3 +148,18 @@ def test_credentials_factory_uses_schema_and_never_overrides_review_directory(tm
     assert built.username == "user"
     assert built.password == "secret"
     assert "secret" not in repr(built)
+
+
+
+def test_final_stor_acknowledgement_is_success_when_sborka_already_picked_up_file(tmp_path):
+    class ConsumingFtp(FakeFtp):
+        def storbinary(self, command, source):
+            super().storbinary(command, source)
+            self.files.pop(command.removeprefix("STOR "))
+
+    source = tmp_path / "ready.pdf"
+    source.write_bytes(b"complete-pdf")
+    ftp = ConsumingFtp()
+    uploader(lambda: ftp).upload(source, "order.pdf")
+
+    assert [call for call in ftp.calls if call[0] == "stor"] == [("stor", "STOR order.pdf")]
