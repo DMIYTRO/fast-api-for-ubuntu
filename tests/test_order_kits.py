@@ -10,7 +10,7 @@ from threading import Lock
 
 from server.database import Database
 from server.models import CheckRun, OrderAction, OrderResult
-from services.file_lifecycle import FileTransition
+from services.file_lifecycle import FileLifecycleError, FileTransition
 from services.order_kits import KitResolver, kits_from_order_info
 from services.order_workflow import OrderActionCommand, OrderWorkflowService
 from services.sborka_integration import SborkaIntegrationError
@@ -493,6 +493,9 @@ class _PrintLifecycle(Lifecycle):
         target.write_bytes(b"%PDF")
         return FileTransition({}, str(target), [])
 
+    def rollback(self, transition):
+        Path(transition.pdf_path).unlink()
+
 
 class IncompleteKitPrintTests(_KitRunFixture, unittest.TestCase):
     """Комплект 26297802 (30.11): в проверке 4 из 7, «В печать» главного — Sborka отметила
@@ -508,7 +511,7 @@ class IncompleteKitPrintTests(_KitRunFixture, unittest.TestCase):
         del self.run["orders"][THIRD]
         _PrintLifecycle.root = Path(self.tmp.name)
 
-    def _print_service(self):
+    def _print_service(self, sender=None):
         def finder(order_ref, _run_id):
             return self.run, self.run["orders"][order_ref]
 
@@ -517,6 +520,7 @@ class IncompleteKitPrintTests(_KitRunFixture, unittest.TestCase):
             self.database.session_factory,
             finder,
             lifecycle_factory=_PrintLifecycle,
+            prepress_sender=sender,
             kit_resolver=KitResolver(lambda ids: self.orderinfo_calls.append(list(ids)) or ORDER_INFO),
         )
 
@@ -524,6 +528,106 @@ class IncompleteKitPrintTests(_KitRunFixture, unittest.TestCase):
         return self._print_service().prepare(
             OrderActionCommand(tuple(ids), run_id="run-1", **flags), "print"
         )
+
+    def _complete_kit(self):
+        self.run["orders"][THIRD] = {
+            **self.run["orders"][SECOND],
+            "order_id": THIRD,
+            "aggregate_id": THIRD,
+            "kit": {**self.run["orders"][SECOND]["kit"], "position": 3},
+        }
+
+    def _print_sender(self, order_id, comment):
+        self.sent.append((order_id, comment))
+        return {"http_status": 200}
+
+    def test_print_uses_only_main_for_external_status_and_places_all_pdfs(self):
+        self._complete_kit()
+        service = self._print_service(self._print_sender)
+        ids = (THIRD, SECOND, PLAIN, MAIN)
+
+        result = service.prepare(OrderActionCommand(ids, run_id="run-1", comment="В печать"), "print")
+
+        self.assertCountEqual(self.sent, [(MAIN, "В печать"), (PLAIN, "В печать")])
+        self.assertEqual([item["order_id"] for item in result["items"]], list(ids))
+        self.assertTrue(all(item["status"] == "prepared" for item in result["items"]))
+        self.assertEqual(result["print_summary"]["in_print"], 4)
+        self.assertTrue(result["items"][0]["prepress"]["printed_with_kit"])
+
+    def test_print_api_failure_stops_kit_but_not_other_orders(self):
+        self._complete_kit()
+
+        def sender(order_id, comment):
+            result = self._print_sender(order_id, comment)
+            if order_id == MAIN:
+                raise SborkaIntegrationError("Сборка недоступна")
+            return result
+
+        service = self._print_service(sender)
+        ids = (MAIN, SECOND, THIRD, PLAIN)
+        result = service.prepare(OrderActionCommand(ids, run_id="run-1"), "print")
+
+        self.assertEqual(self.sent, [(MAIN, None), (PLAIN, None)])
+        self.assertEqual([item["status"] for item in result["items"]], ["error", "rejected", "rejected", "prepared"])
+        self.assertEqual(Lifecycle.calls, [f"print:{MAIN}", f"print:{PLAIN}"])
+        self.assertEqual(self._status(MAIN), "warning")
+        self.assertFalse((Path(self.tmp.name) / "PDF" / "Print" / f"{MAIN}.pdf").exists())
+
+    def test_retry_of_failed_member_only_moves_its_pdf(self):
+        self._complete_kit()
+
+        class FailOnceLifecycle(_PrintLifecycle):
+            failed = False
+
+            def accept_for_print(self, order, **kwargs):
+                if order["order_id"] == SECOND and not self.failed:
+                    type(self).failed = True
+                    raise FileLifecycleError("Сетевая папка недоступна")
+                return super().accept_for_print(order, **kwargs)
+
+        service = self._print_service(self._print_sender)
+        service.lifecycle_factory = FailOnceLifecycle
+        first = service.prepare(OrderActionCommand((MAIN, SECOND, THIRD), run_id="run-1"), "print")
+        retry = service.prepare(OrderActionCommand((SECOND,), run_id="run-1"), "print")
+
+        self.assertEqual(first["print_summary"]["in_print"], 2)
+        self.assertEqual(retry["print_summary"]["in_print"], 1)
+        self.assertEqual(self.sent, [(MAIN, None)])
+
+    def test_overlapping_print_requests_send_main_once(self):
+        self._complete_kit()
+        service = self._print_service(self._print_sender)
+        command = OrderActionCommand((MAIN, SECOND, THIRD), run_id="run-1")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            list(pool.map(lambda _: service.prepare(command, "print"), range(2)))
+
+        self.assertEqual(self.sent, [(MAIN, None)])
+
+    def test_cancelled_main_is_used_as_api_number_without_moving_its_pdf(self):
+        self._complete_kit()
+        self.run["orders"][MAIN]["status"] = "cancelled"
+        service = self._print_service(self._print_sender)
+        command = OrderActionCommand((SECOND, THIRD), run_id="run-1")
+
+        result = service.prepare(command, "print")
+        self.assertEqual(result["print_summary"]["in_print"], 2)
+        self.assertEqual(Lifecycle.calls, [f"print:{SECOND}", f"print:{THIRD}"])
+        self.assertEqual(self._status(MAIN), "cancelled")
+        self.assertEqual(self.sent, [(MAIN, None)])
+
+    def test_main_printed_in_another_run_only_moves_member_pdfs(self):
+        self._complete_kit()
+        del self.run["orders"][MAIN]
+        with self.database.session_factory() as session, session.begin():
+            session.add(CheckRun(id="run-0", input_path=self.tmp.name, direction="digital", status="completed"))
+            session.add(OrderResult(id=10, run_id="run-0", order_id=MAIN, status="accepted_for_print", passed=True))
+
+        service = self._print_service(self._print_sender)
+        result = service.prepare(OrderActionCommand((SECOND, THIRD), run_id="run-1"), "print")
+
+        self.assertEqual(result["print_summary"]["in_print"], 2)
+        self.assertEqual(self.sent, [])
 
     def test_incomplete_kit_is_refused(self):
         result = self._print(MAIN, SECOND, PLAIN)

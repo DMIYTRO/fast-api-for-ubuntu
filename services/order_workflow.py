@@ -6,7 +6,7 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 import hashlib
 
@@ -95,6 +95,13 @@ class OrderActionCommand:
 KIT_RETURN_MEMORY = timedelta(days=3)
 #: Статусы заказа комплекта, которые возврат комплекта уже не меняет.
 TERMINAL_KIT_STATUSES = frozenset({"returned_for_rework", "accepted_for_print"})
+
+
+@dataclass
+class _KitPrintStatus:
+    main_id: str
+    sender_ref: str | None
+    confirmed: bool
 
 
 class PrintBuildNeedsConfirmation(FileLifecycleError):
@@ -581,6 +588,7 @@ class OrderWorkflowService:
         resolved_orders: list[tuple[str, dict[str, Any], dict[str, Any]]],
         parallel_builds: Mapping[tuple[str, str], tuple[int, str, Future]],
         command: OrderActionCommand,
+        kit_print: Mapping[str, _KitPrintStatus],
     ):
         """Порядок обхода заказов «В печать»: ``(позиция в запросе, заказ)``.
 
@@ -588,8 +596,8 @@ class OrderWorkflowService:
         параллельно — по мере готовности их сборки, последними — собираемые в самом цикле
         (одна сборка, из слоёв TIFF). По порядку запроса перенос готовых заказов ждал
         чужих сборок: при 25 сборках из 50 заказов первый файл в Print — через 23 с
-        (2026-11-28). Каждый заказ по-прежнему переносится только после своей отправки
-        в Sborka (пакетом — до цикла, остальные — в цикле).
+        (2026-11-28). Подзаказы ждут главного в этом же цикле, остальные заказы
+        сохраняют порядок готовности.
         """
         quick: list[tuple[int, tuple[str, dict[str, Any], dict[str, Any]]]] = []
         slow: list[tuple[int, tuple[str, dict[str, Any], dict[str, Any]]]] = []
@@ -607,10 +615,26 @@ class OrderWorkflowService:
                 slow.append((position, entry))
             else:
                 quick.append((position, entry))
-        yield from quick
-        for future in as_completed(built):
-            yield built[future]
-        yield from slow
+
+        def ready_orders():
+            yield from quick
+            for future in as_completed(built):
+                yield built[future]
+            yield from slow
+
+        processed_senders: set[str] = set()
+        waiting: dict[str, list[tuple[int, tuple[str, dict[str, Any], dict[str, Any]]]]] = {}
+        for position, entry in ready_orders():
+            order_ref = entry[0]
+            kit = kit_print.get(order_ref)
+            sender_ref = kit.sender_ref if kit is not None else None
+            if sender_ref and order_ref != sender_ref and sender_ref not in processed_senders:
+                waiting.setdefault(sender_ref, []).append((position, entry))
+                continue
+            yield position, entry
+            if sender_ref == order_ref:
+                processed_senders.add(order_ref)
+                yield from waiting.pop(order_ref, [])
 
     @contextmanager
     def _parallel_print_builds(
@@ -993,7 +1017,7 @@ class OrderWorkflowService:
 
     @contextmanager
     def _kit_lock(self, run_id: str, main_id: str):
-        """Один комплект обрабатывается одним запросом за раз (UI шлёт возвраты параллельно)."""
+        """Обработать печать или возврат комплекта в одном запуске последовательно."""
         with self._kit_locks_guard:
             lock = self._kit_locks.setdefault((run_id, main_id), Lock())
         with lock:
@@ -1013,36 +1037,52 @@ class OrderWorkflowService:
         return str(order.get("aggregate_id") or order.get("order_id") or order.get("id"))
 
     def _prepare_print_with_kits(self, command: OrderActionCommand) -> dict[str, list[dict[str, Any]]]:
-        """Заказ комплекта уходит в печать только вместе со всем комплектом.
+        """Проверить комплект целиком, провести его в Sborka по главному."""
+        resolved = [self._kit_of(ref, command.run_id, live=False) for ref in command.order_ids]
+        keys = {
+            (str(run["id"]), str(kit["main_id"]))
+            for run, _, kit in resolved if kit is not None
+        }
+        with ExitStack() as locks:
+            if self.prepress_sender is not None:
+                for run_id, main_id in sorted(keys):
+                    locks.enter_context(self._kit_lock(run_id, main_id))
+                if keys:
+                    # Другой запрос мог провести главный заказ, пока мы ждали блокировку.
+                    resolved = [self._kit_of(ref, command.run_id, live=False) for ref in command.order_ids]
+            return self._print_checked_kits(command, resolved)
 
-        Печать главного заказа Sborka засчитывает всему комплекту («6 статус замовлення
-        №26320214 змінений», 03.12), а PDF заказов, не отправленных в этом же запросе,
-        в Print не появятся: 26320214 ушёл один, пять его заказов остались в PDF/Checked.
-        Поэтому каждый заказ комплекта должен быть в запросе или уже в печати (в любой
-        проверке); отменённые клиентом не ждём. Иначе весь комплект отклоняется с
-        ``kit_incomplete`` без возможности подтвердить: и когда файла заказа нет в
-        проверке (комплект 26297802, 30.11: 4 из 7), и когда заказ есть, но не выбран.
-        Заказ комплекта, главный заказ которого уже возвращён, в печать не уходит.
-        """
+    def _print_checked_kits(
+        self,
+        command: OrderActionCommand,
+        resolved: list[tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any] | None]],
+    ) -> dict[str, list[dict[str, Any]]]:
         allowed: list[str] = []
         blocked: list[dict[str, Any]] = []
-        resolved: list[tuple[str, dict[str, Any], dict[str, Any], dict[str, Any] | None]] = []
-        requested_by_kit: dict[tuple[str, str], set[str]] = {}
-        for order_ref in command.order_ids:
-            run, order, kit = self._kit_of(order_ref, command.run_id, live=False)
-            resolved.append((order_ref, run, order, kit))
+        requested_by_kit: dict[tuple[str, str], dict[str, str]] = {}
+        for order_ref, (run, order, kit) in zip(command.order_ids, resolved):
             if kit is not None:
-                key = (str(run.get("id") or ""), str(kit["main_id"]))
-                requested_by_kit.setdefault(key, set()).add(str(order.get("order_id")))
-        missing_by_kit: dict[tuple[str, str], dict[str, Any]] = {}
-        for order_ref, run, order, kit in resolved:
+                key = (str(run["id"]), str(kit["main_id"]))
+                requested_by_kit.setdefault(key, {})[str(order["order_id"])] = order_ref
+        kit_statuses: dict[tuple[str, str], _KitPrintStatus] = {}
+        kit_print: dict[str, _KitPrintStatus] = {}
+        gaps_by_kit: dict[tuple[str, str], tuple[dict[str, Any], set[str]]] = {}
+        for order_ref, (run, order, kit) in zip(command.order_ids, resolved):
             if kit is None:
                 allowed.append(order_ref)
                 continue
-            main = next(
-                (item for item in run_orders(run) if str(item.get("order_id")) == kit["main_id"]),
-                None,
-            )
+            main_id = str(kit["main_id"])
+            key = (str(run["id"]), main_id)
+            mains = [item for item in run_orders(run) if str(item.get("order_id")) == main_id]
+            if len(mains) > 1 and self.prepress_sender is not None:
+                blocked.append({
+                    "order_id": str(order["order_id"]),
+                    "status": "rejected",
+                    "code": "ambiguous_external_order_id",
+                    "message": f"В проверке несколько заказов с номером главного заказа {main_id}.",
+                })
+                continue
+            main = mains[0] if mains else None
             if main is not None and main.get("status") == "returned_for_rework":
                 blocked.append({
                     "order_id": str(order.get("order_id")),
@@ -1054,10 +1094,9 @@ class OrderWorkflowService:
                     ),
                 })
                 continue
-            key = (str(run.get("id") or ""), str(kit["main_id"]))
-            if key not in missing_by_kit:
-                missing_by_kit[key] = self._kit_print_gaps(run, kit, requested_by_kit[key])
-            info = missing_by_kit[key]
+            if key not in gaps_by_kit:
+                gaps_by_kit[key] = self._kit_print_gaps(run, kit, set(requested_by_kit[key]))
+            info, already_printed = gaps_by_kit[key]
             if info["missing_ids"] or info["unselected_ids"]:
                 blocked.append({
                     "order_id": str(order.get("order_id")),
@@ -1067,8 +1106,27 @@ class OrderWorkflowService:
                     "kit_incomplete": info,
                 })
                 continue
+            if self.prepress_sender is not None:
+                if key not in kit_statuses:
+                    selected = requested_by_kit[key]
+                    main_status = (main or {}).get("status")
+                    confirmed = main_id in already_printed or main_status == "accepted_for_print"
+                    sender_ref = selected.get(main_id)
+                    if main_status == "cancelled":
+                        # PDF отменённого главного не нужен. Запрос от его имени
+                        # выполняется при переносе первого выбранного подзаказа.
+                        confirmed = self._kit_print_confirmed(key[0], main_id)
+                        active_ids = {
+                            str(item["order_id"]) for item in run_orders(run)
+                            if item.get("status") not in (*TERMINAL_KIT_STATUSES, "cancelled")
+                        }
+                        sender_ref = next((ref for oid, ref in selected.items() if oid in active_ids), None)
+                    kit_statuses[key] = _KitPrintStatus(
+                        main_id, None if confirmed else sender_ref, confirmed
+                    )
+                kit_print[order_ref] = kit_statuses[key]
             allowed.append(order_ref)
-        for key, info in missing_by_kit.items():
+        for key, (info, _) in gaps_by_kit.items():
             if info["missing_ids"] or info["unselected_ids"]:
                 logger.warning(
                     "order.kit_incomplete_print_refused run_id=%s main_id=%s missing=%s unselected=%s",
@@ -1076,12 +1134,29 @@ class OrderWorkflowService:
                 )
         items = list(blocked)
         if allowed:
-            items = self._prepare(replace(command, order_ids=tuple(allowed)), "print")["items"] + items
+            items = self._prepare(
+                replace(command, order_ids=tuple(allowed)), "print", kit_print=kit_print
+            )["items"] + items
         return {"items": items}
+
+    def _kit_print_confirmed(self, run_id: str, main_id: str) -> bool:
+        with self.session_factory() as session:
+            return session.scalar(
+                select(OrderAction.id)
+                .join(OrderResult, OrderResult.id == OrderAction.order_result_id)
+                .where(
+                    OrderResult.run_id == run_id,
+                    OrderAction.action == "print",
+                    OrderAction.status == "prepared",
+                    OrderAction.cms_response_json.contains(f'"kit_main_id": "{main_id}"'),
+                    OrderAction.cms_response_json.contains('"sent_as_kit_main": true'),
+                )
+                .limit(1)
+            ) is not None
 
     def _kit_print_gaps(
         self, run: Mapping[str, Any], kit: Mapping[str, Any], requested: set[str]
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], set[str]]:
         """Ожидаемое и фактическое количество заказов комплекта для «В печать».
 
         ``missing_ids`` — заказов нет в проверке (файл не дошёл) и они не в печати;
@@ -1112,7 +1187,7 @@ class OrderWorkflowService:
             "present": sum(1 for member in members if member in statuses),
             "missing_ids": [member for member in gaps if member not in statuses],
             "unselected_ids": [member for member in gaps if member in statuses],
-        }
+        }, printed
 
     def _prepare_reject_with_kits(self, command: OrderActionCommand) -> dict[str, list[dict[str, Any]]]:
         """Возврат: комплект — через главный заказ в Sborka, остальные — только локально.
@@ -1307,6 +1382,7 @@ class OrderWorkflowService:
         kit_local: Mapping[str, str] | None = None,
         kit_send_as: Mapping[str, str] | None = None,
         print_notes: Mapping[str, Mapping[str, Any]] | None = None,
+        kit_print: Mapping[str, _KitPrintStatus] | None = None,
     ) -> dict[str, list[dict[str, Any]]]:
         """``kit_local`` — заказы комплекта, возвращаемые без запроса в Sborka:
         {номер заказа: главный заказ, уже возвращённый в Sborka}. ``kit_send_as`` —
@@ -1314,6 +1390,7 @@ class OrderWorkflowService:
         (главного нет в проверке), превью и комментарий — этого заказа."""
         kit_local = kit_local or {}
         kit_send_as = kit_send_as or {}
+        kit_print = kit_print or {}
         # {номер заказа: доп. поля ответа и истории действия} (подтверждённый неполный комплект).
         print_notes = print_notes or {}
         # (позиция заказа в запросе, итог): заказы печати обходятся не по порядку запроса
@@ -1386,7 +1463,8 @@ class OrderWorkflowService:
             eligible_external_ids = [
                 str(order.get("order_id") or order.get("id") or order_ref)
                 for order_ref, _run, order in resolved_orders
-                if self._batch_print_eligible(order, command, run_id=str(_run["id"]))
+                if order_ref not in kit_print
+                and self._batch_print_eligible(order, command, run_id=str(_run["id"]))
             ]
             if len(eligible_external_ids) > 1:
                 batch_prepress_result = self.prepress_sender(
@@ -1401,7 +1479,7 @@ class OrderWorkflowService:
             self.session_factory() as session,
         ):
             loop_orders = (
-                self._print_loop_order(resolved_orders, parallel_builds, command)
+                self._print_loop_order(resolved_orders, parallel_builds, command, kit_print)
                 if action == "print"
                 else enumerate(resolved_orders)
             )
@@ -1441,6 +1519,22 @@ class OrderWorkflowService:
                     )
                     continue
                 order_status = order.get("status")
+                print_kit = kit_print.get(order_ref)
+                if (
+                    print_kit is not None
+                    and not print_kit.confirmed
+                    and order_ref != print_kit.sender_ref
+                    and order_status != "accepted_for_print"
+                ):
+                    add_result({
+                        "status": "rejected",
+                        "code": "kit_main_failed",
+                        "message": (
+                            f"Комплект {print_kit.main_id} не проведён в Сборке. "
+                            "Проверьте результат отправки главного заказа."
+                        ),
+                    })
+                    continue
                 # Заказ, ждущий решения по коррекции, возвращается как есть и в идущей
                 # проверке (комплект 26321285, 03.12: требовать «Применить»/«Отклонить»
                 # для каждого заказа комплекта перед возвратом не нужно). Пока он ждёт,
@@ -1965,9 +2059,21 @@ class OrderWorkflowService:
                         if batch_prepress_result is not None and order_id in batch_order_ids:
                             prepress_result = batch_prepress_result
                         elif action == "print" and self.prepress_sender is not None:
-                            prepress_result = self.prepress_sender(
-                                order_id, command.comment
-                            )
+                            if print_kit is None:
+                                prepress_result = self.prepress_sender(order_id, command.comment)
+                            elif print_kit.confirmed:
+                                prepress_result = {
+                                    "kit_main_id": print_kit.main_id,
+                                    "printed_with_kit": True,
+                                }
+                            else:
+                                response = self.prepress_sender(print_kit.main_id, command.comment)
+                                print_kit.confirmed = True
+                                prepress_result = {
+                                    **response,
+                                    "kit_main_id": print_kit.main_id,
+                                    "sent_as_kit_main": True,
+                                }
                         elif action == "reject" and order_id in kit_local:
                             # Sborka уже вернула этот заказ вместе с главным заказом комплекта.
                             prepress_result = {
