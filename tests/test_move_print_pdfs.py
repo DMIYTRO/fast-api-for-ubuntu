@@ -57,3 +57,25 @@ def test_keeps_source_on_name_conflict(tmp_path):
     assert original.read_bytes() == PDF
     assert existing.read_bytes() == b"existing"
     assert list(destination.iterdir()) == [existing]
+
+
+def test_waits_for_review_snapshot_without_holding_other_pdfs(tmp_path):
+    source = tmp_path / "Print"
+    destination = tmp_path / "PDF_VIZ_LIST"
+    source.mkdir()
+    destination.mkdir()
+    held = source / "held.pdf"
+    ordinary = source / "ordinary.pdf"
+    held.write_bytes(PDF)
+    ordinary.write_bytes(PDF)
+    held_paths = {held}
+    previous = move_print_pdfs.scan(source, destination, {})
+    previous = move_print_pdfs.scan(source, destination, previous, hold=held_paths.__contains__)
+
+    assert held.exists()
+    assert (destination / ordinary.name).is_file()
+
+    held_paths.clear()
+    move_print_pdfs.scan(source, destination, previous, hold=held_paths.__contains__)
+    assert (destination / held.name).read_bytes() == PDF
+    assert not held.exists()
