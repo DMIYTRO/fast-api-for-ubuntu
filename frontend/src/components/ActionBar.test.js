@@ -105,7 +105,7 @@ describe("ActionBar return dialog", () => {
     const app = createApp(ActionBar, {
       count: 2, selectedIds: ["aggregate:1", "aggregate:2"], canPrint: false, busy: false,
       orders: [{ aggregate_id: 1, order_id: "101", status: "error" }, { aggregate_id: 2, order_id: "102", status: "warning" }],
-      comments: { "aggregate:1": "1) Низьке розширення;\n2) Немає вильотів." },
+      comments: { "aggregate:1": "Низьке розширення.\nНемає вильотів." },
       reasons: [{ category: "Размер", text: "Розмір не збігається" }, { category: "Цвет", text: "RGB" }],
       onAction: (...args) => actions.push(args),
       ...extra,
@@ -125,13 +125,13 @@ describe("ActionBar return dialog", () => {
     await openReturn();
     const orders = () => [...document.querySelectorAll(".bulk-return-order")].map((item) => item.textContent);
     expect(orders()[0]).toContain("№ 101");
-    expect(orders()[0]).toContain("1) Низьке розширення;");
+    expect(orders()[0]).toContain("Низьке розширення.");
     expect(orders()[1]).toContain("Комментарий не выбран");
     expect(document.querySelector(".bulk-return-empty-warning").textContent).toContain("Без комментария: 1");
 
     document.querySelector(".return-option input").click();
     await nextTick();
-    expect(orders()[0]).toContain("3) Розмір не збігається.");
+    expect(orders()[0]).toContain("Немає вильотів.Розмір не збігається.общая");
     expect(orders()[1]).toContain("Розмір не збігається.");
     expect(document.querySelector(".bulk-return-empty-warning")).toBeNull();
 
@@ -149,5 +149,32 @@ describe("ActionBar return dialog", () => {
     const orders = [...document.querySelectorAll(".bulk-return-order")].map((item) => item.textContent);
     expect(orders[0]).toContain("№ 200");
     expect(orders[1]).toContain("через заказ № 200");
+  });
+});
+
+describe("ActionBar removes reasons assigned in the card", () => {
+  it("emits removal of one reason and of all reasons of an order", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const removed = [];
+    const cleared = [];
+    const order = { aggregate_id: 1, order_id: "101", status: "error" };
+    const lines = [{ source: "A", custom: false, text: "A." }, { source: "B", custom: false, text: "B." }];
+    const app = createApp(ActionBar, {
+      count: 1, selectedIds: ["aggregate:1"], canPrint: false, busy: false, orders: [order],
+      comments: { "aggregate:1": "A.\nB." }, returnLines: { "aggregate:1": lines },
+      "onRemove-return-line": (...args) => removed.push(args),
+      "onClear-return": (...args) => cleared.push(args),
+    });
+    app.mount(host);
+    cleanup.push(() => { app.unmount(); host.remove(); });
+    await nextTick();
+    [...document.querySelectorAll(".action-bar button")].find((button) => button.textContent === "Вернуть на доработку").click();
+    await nextTick();
+    expect(document.querySelector(".bulk-return-order").textContent).toContain("из карточки: 2");
+    document.querySelector(".bulk-return-line .return-line-remove").click();
+    expect(removed).toEqual([[order, lines[0]]]);
+    document.querySelector(".bulk-return-clear").click();
+    expect(cleared).toEqual([[order]]);
   });
 });

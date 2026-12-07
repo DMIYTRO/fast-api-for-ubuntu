@@ -1,9 +1,9 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { orderIdentity } from "../stores/orderIdentity.js";
-import { combineReturnComment, returnCommentLines } from "../stores/returnDrafts.js";
-const props = defineProps({ kits: { type: Array, default: () => [] }, orders: { type: Array, default: () => [] }, count: Number, selectedIds: Array, comments: Object, canPrint: Boolean, needsPrintConfirmation: Boolean, printNeedsBuild: Boolean, confirmMessages: { type: Array, default: () => [] }, blockReason: String, busy: Boolean, reasons: Array });
-const emit = defineEmits(["clear", "action"]);
+import { returnCommentLines } from "../stores/returnDrafts.js";
+const props = defineProps({ kits: { type: Array, default: () => [] }, orders: { type: Array, default: () => [] }, count: Number, selectedIds: Array, comments: Object, returnLines: { type: Object, default: () => ({}) }, canPrint: Boolean, needsPrintConfirmation: Boolean, printNeedsBuild: Boolean, confirmMessages: { type: Array, default: () => [] }, blockReason: String, busy: Boolean, reasons: Array });
+const emit = defineEmits(["clear", "action", "remove-return-line", "clear-return"]);
 // Большой справочник показывается свёрнутым по категориям (как в «Причинах возврата» карточки).
 const COLLAPSE_ABOVE = 60;
 const mode = ref("");
@@ -35,7 +35,14 @@ const groupOpen = (category) => !collapsible.value || expanded.value.has(categor
 const allExpanded = computed(() => groups.value.every((group) => expanded.value.has(group.category)));
 const commonLines = computed(() => returnCommentLines(selectedReasons.value, comment.value));
 
-const commentFor = (order) => props.comments?.[orderIdentity(order)] || props.comments?.[String(order.order_id ?? order.id)] || "";
+const reasonKey = (text) => String(text || "").replace(/^\d+\)\s*/, "").replace(/[.;\s]+$/, "").trim().toLowerCase();
+// Причины из карточки заказа: построчно, если стор их дал, иначе строки готового комментария.
+const ownLinesFor = (order) => {
+  const lines = props.returnLines?.[orderIdentity(order)];
+  if (Array.isArray(lines)) return lines;
+  const text = props.comments?.[orderIdentity(order)] || props.comments?.[String(order.order_id ?? order.id)] || "";
+  return text.split("\n").filter(Boolean).map((line) => ({ source: line, custom: true, text: line, readonly: true }));
+};
 // Что уйдёт по каждому выбранному заказу — в том же порядке, что и запросы
 // (заказы комплекта подряд, первым тот, через который комплект уходит в Sborka).
 const preview = computed(() => {
@@ -52,22 +59,26 @@ const preview = computed(() => {
     const sorted = [...group].sort((a, b) => (a.kit?.position ?? 0) - (b.kit?.position ?? 0));
     const headId = String(sorted[0].order_id ?? sorted[0].id);
     return sorted.map((order, index) => {
-      const own = commentFor(order);
-      const text = combineReturnComment(own, selectedReasons.value, comment.value);
+      const own = ownLinesFor(order);
+      const seen = new Set(own.map((line) => reasonKey(line.source)));
+      // Как combineReturnComment: общая причина, которая у заказа уже есть, не повторяется.
+      const common = returnCommentLines(selectedReasons.value.filter((item) => !seen.has(reasonKey(item))), comment.value);
       return {
+        order,
         key: orderIdentity(order) || String(order.order_id ?? order.id),
         id: String(order.order_id ?? order.id),
         status: order.status || "",
         kitMain: order.kit?.main_id ? String(order.kit.main_id) : "",
         viaKit: order.kit?.main_id && index > 0 ? headId : "",
-        own: Boolean(own),
-        lines: text ? text.split("\n") : [],
+        own,
+        common,
+        empty: !own.length && !common.length,
       };
     });
   });
 });
-const preparedCount = computed(() => preview.value.filter((item) => item.own).length);
-const emptyCount = computed(() => preview.value.filter((item) => !item.viaKit && !item.lines.length).length);
+const preparedCount = computed(() => preview.value.filter((item) => item.own.length).length);
+const emptyCount = computed(() => preview.value.filter((item) => !item.viaKit && item.empty).length);
 
 function prepare(action) {
   if (action === "print" && props.needsPrintConfirmation) mode.value = "force-print";
@@ -192,18 +203,28 @@ defineExpose({ prepare });
           </div>
           <p v-if="emptyCount" class="bulk-return-empty-warning" role="alert">Без комментария: {{ emptyCount }} {{ emptyCount === 1 ? "заказ" : "заказов" }}. Отметьте общие причины или выберите причины в карточке заказа (💬).</p>
           <ul class="bulk-return-orders">
-            <li v-for="item in preview" :key="item.key" class="bulk-return-order" :class="[item.status && `status-${item.status}`, { 'via-kit': item.viaKit, empty: !item.viaKit && !item.lines.length }]">
+            <li v-for="item in preview" :key="item.key" class="bulk-return-order" :class="[item.status && `status-${item.status}`, { 'via-kit': item.viaKit, empty: !item.viaKit && item.empty }]">
               <div class="bulk-return-order-head">
                 <strong>№ {{ item.id }}</strong>
                 <span v-if="item.kitMain && !item.viaKit" class="bulk-return-tag kit">комплект {{ item.kitMain }} · в Sborka</span>
                 <span v-else-if="item.viaKit" class="bulk-return-tag kit">комплект {{ item.kitMain }}</span>
-                <span v-if="item.own" class="bulk-return-tag own">свои причины</span>
+                <span v-if="item.own.length" class="bulk-return-tag own">из карточки: {{ item.own.length }}</span>
+                <button v-if="item.own.length && !item.own[0].readonly" type="button" class="return-clear bulk-return-clear" :title="`Убрать все причины, назначенные в карточке заказа ${item.id}`" @click="emit('clear-return', item.order)">Убрать все</button>
               </div>
               <p v-if="item.viaKit" class="bulk-return-note">Вернётся вместе с комплектом через заказ № {{ item.viaKit }} — отдельного комментария клиент не получит.</p>
-              <ol v-else-if="item.lines.length" class="bulk-return-lines">
-                <li v-for="(line, index) in item.lines" :key="index">{{ line }}</li>
-              </ol>
-              <p v-else class="bulk-return-note">Комментарий не выбран — Sborka получит пустой комментарий.</p>
+              <ul v-if="item.own.length || (!item.viaKit && item.common.length)" class="bulk-return-lines">
+                <li v-for="line in item.own" :key="`own:${line.custom}:${line.source}`" class="bulk-return-line">
+                  <span class="return-line-text">{{ line.text }}</span>
+                  <button v-if="!line.readonly" type="button" class="return-line-remove" title="Убрать причину у этого заказа" :aria-label="`Убрать у заказа ${item.id}: ${line.source}`" @click="emit('remove-return-line', item.order, line)">×</button>
+                </li>
+                <template v-if="!item.viaKit">
+                  <li v-for="line in item.common" :key="`common:${line.custom}:${line.source}`" class="bulk-return-line common" title="Общая причина из этого диалога">
+                    <span class="return-line-text">{{ line.text }}</span>
+                    <span class="bulk-return-tag common-tag">общая</span>
+                  </li>
+                </template>
+              </ul>
+              <p v-if="!item.viaKit && item.empty" class="bulk-return-note">Комментарий не выбран — Sborka получит пустой комментарий.</p>
             </li>
           </ul>
         </aside>

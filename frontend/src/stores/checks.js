@@ -3,7 +3,7 @@ import { api } from "../services/api.js";
 import { connectRunEvents } from "../services/events.js";
 import { applyRunFileProgressEvent, createRunFileProgress } from "./runFileProgress.js";
 import { orderIdentity, sameOrderIdentity } from "./orderIdentity.js";
-import { clearReturnDraft, combineReturnComment, defaultReturnComment } from "./returnDrafts.js";
+import { buildReturnComment, clearReturnDraft, combineReturnComment, defaultReturnComment, peekReturnDraft, preselectedReasons, returnCommentLines, returnDraft } from "./returnDrafts.js";
 import { useKitsStore } from "./kits.js";
 import { kitIncompletePromptFor } from "./printSummary.js";
 
@@ -152,6 +152,12 @@ export const useChecksStore = defineStore("checks", {
         if (value) comments[orderIdentity(order)] = value;
       }
       return comments;
+    },
+    // Причины из карточки по каждому выбранному заказу — для диалога возврата.
+    selectedReturnLines() {
+      const lines = {};
+      for (const order of this.selectedOrders) lines[orderIdentity(order)] = this.returnLinesFor(order);
+      return lines;
     },
     printBlockReason() { return this.selectedOrders.filter((order) => !isOrderSendable(order)).map(printBlockMessage).filter(Boolean).join(" ") || "В печать можно отправить только зелёные и жёлтые заказы, а заказы с ошибками — при наличии готового PDF и с подтверждением"; },
     canPrint() { return this.selectedOrders.length > 0 && this.selectedOrders.every(isOrderSendable); },
@@ -489,12 +495,45 @@ export const useChecksStore = defineStore("checks", {
         design_cost: designCost || "0",
       };
     },
+    // Заказ из карточки комплекта (снимок с подсказками комплекта) важнее строки списка.
+    returnSourceFor(order) {
+      const id = orderIdentity(order);
+      return Array.isArray(order?.kit_return_suggestions) ? order : this.orders.find((value) => orderIdentity(value) === id) || order;
+    },
     returnCommentFor(order) {
       const id = orderIdentity(order);
-      // Заказ из карточки комплекта (снимок с подсказками комплекта) важнее строки списка.
-      const source = Array.isArray(order?.kit_return_suggestions) ? order : this.orders.find((value) => orderIdentity(value) === id) || order;
       return this.returnComments[id] ?? this.returnComments[String(order.order_id ?? order.id)]
-        ?? defaultReturnComment(source, id);
+        ?? defaultReturnComment(this.returnSourceFor(order), id);
+    },
+    /**
+     * Причины возврата заказа, назначенные в карточке, построчно ({ source, custom, text }),
+     * чтобы диалог возврата мог убрать любую из них. Если комментарий не совпадает
+     * с черновиком (назначен иначе), строки текста считаются своим комментарием.
+     */
+    returnLinesFor(order) {
+      const text = this.returnCommentFor(order);
+      if (!text) return [];
+      const draft = peekReturnDraft(orderIdentity(order));
+      if (draft && buildReturnComment(draft.selected, draft.custom) === text) return returnCommentLines(draft.selected, draft.custom);
+      const preselected = preselectedReasons(this.returnSourceFor(order));
+      if (!draft?.touched && buildReturnComment(preselected) === text) return returnCommentLines(preselected);
+      return text.split("\n").map((line) => line.trim()).filter(Boolean).map((line) => ({ source: line, custom: true, text: line }));
+    },
+    // Заменить причины заказа (как если бы оператор изменил их в карточке).
+    setReturnLines(order, lines) {
+      const draft = returnDraft(orderIdentity(order));
+      draft.selected = lines.filter((line) => !line.custom).map((line) => line.source);
+      draft.custom = lines.filter((line) => line.custom).map((line) => line.source).join("\n");
+      draft.touched = true;
+      draft.reviewed = true;
+      delete this.returnComments[String(order.order_id ?? order.id)];
+      this.setReturnComment(order, buildReturnComment(draft.selected, draft.custom));
+    },
+    removeReturnLine(order, line) {
+      this.setReturnLines(order, this.returnLinesFor(order).filter((item) => !(item.source === line.source && item.custom === line.custom)));
+    },
+    clearReturnLines(order) {
+      this.setReturnLines(order, []);
     },
     setReturnComment(order, comment) {
       const id = orderIdentity(order);

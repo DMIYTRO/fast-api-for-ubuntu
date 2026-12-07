@@ -65,7 +65,7 @@ describe("ReturnReasons suggestions", () => {
     const dialog = await openDialog(host);
     suggestionBoxes(dialog)[1].click();
     await nextTick();
-    expect(last(changes)).toBe("1) Низкое разрешение изображений;\n2) Неверный размер макета.");
+    expect(last(changes)).toBe("Низкое разрешение изображений.\nНеверный размер макета.");
   });
 
   it("does not pre-check passed orders but still lists their suggestions", async () => {
@@ -140,7 +140,7 @@ describe("ReturnReasons suggestions", () => {
     first.unmount();
     const second = mount(order);
     await nextTick();
-    expect(last(second.changes)).toBe("1) Низкое разрешение изображений;\n2) Макет в RGB.");
+    expect(last(second.changes)).toBe("Низкое разрешение изображений.\nМакет в RGB.");
   });
 
   it("resets the selection after a prepared return", async () => {
@@ -171,9 +171,9 @@ describe("ReturnReasons dialog layout", () => {
     expect(panelLines(dialog)).toEqual(["Низкое разрешение изображений."]);
 
     await typeCustom(dialog, "Проверьте шрифты");
-    expect(panelLines(dialog)).toEqual(["1) Низкое разрешение изображений;", "2) Проверьте шрифты."]);
+    expect(panelLines(dialog)).toEqual(["Низкое разрешение изображений.", "Проверьте шрифты."]);
     expect(panelLines(dialog).join("\n")).toBe(last(changes));
-    expect(dialog.querySelector(".return-line.custom .return-line-text").textContent).toBe("2) Проверьте шрифты.");
+    expect(dialog.querySelector(".return-line.custom .return-line-text").textContent).toBe("Проверьте шрифты.");
   });
 
   it("shows an empty state when nothing is selected", async () => {
@@ -261,7 +261,7 @@ describe("ReturnReasons card summary", () => {
     suggestionBoxes(dialog)[1].click();
     await nextTick();
     expect(host.querySelector(".return-summary-more").textContent).toBe("+1");
-    expect(host.querySelector(".return-summary").title).toContain("2) Неверный размер макета.");
+    expect(host.querySelector(".return-summary").title).toContain("Неверный размер макета.");
   });
 
   it("hides the summary when nothing is selected", async () => {
