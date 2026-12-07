@@ -3,7 +3,7 @@ import { api } from "../services/api.js";
 import { connectRunEvents } from "../services/events.js";
 import { applyRunFileProgressEvent, createRunFileProgress } from "./runFileProgress.js";
 import { orderIdentity, sameOrderIdentity } from "./orderIdentity.js";
-import { clearReturnDraft, defaultReturnComment } from "./returnDrafts.js";
+import { clearReturnDraft, combineReturnComment, defaultReturnComment } from "./returnDrafts.js";
 import { useKitsStore } from "./kits.js";
 import { kitIncompletePromptFor } from "./printSummary.js";
 
@@ -538,7 +538,10 @@ export const useChecksStore = defineStore("checks", {
             groupResponses.push(await api.prepareReject({
               order_ids: [orderId],
               run_id,
-              comment: [this.returnCommentFor(order), comment].filter(Boolean).join("\n"),
+              // Диалог возврата передаёт общие причины объектом { selected, custom }.
+              comment: comment && typeof comment === "object"
+                ? combineReturnComment(this.returnCommentFor(order), comment.selected, comment.custom)
+                : [this.returnCommentFor(order), comment].filter(Boolean).join("\n"),
               ...(this.returnDesign[identity] || this.returnDesign[String(order.order_id ?? order.id)] || { design: true, design_cost: "0" }),
               conflict_strategy: conflictStrategy,
             }));
