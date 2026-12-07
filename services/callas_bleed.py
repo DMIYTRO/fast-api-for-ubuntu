@@ -150,6 +150,45 @@ def _pages(summary: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any]]]:
     return pages
 
 
+#: Почему принять масштабирующее исправление нельзя (с 2026-12-07 макет не масштабируется,
+#: заказ 26339519: «Коррекция размера макета» уменьшила его до 99.4 %).
+SCALED_FIX_MESSAGE = (
+    "Callas изменил масштаб макета — такое исправление принять нельзя: макет не масштабируется. "
+    "Отклоните его — размер исправит обрезка или белые поля, либо верните заказ на доработку."
+)
+
+
+def scaling_reasons(state_or_summary: Mapping[str, Any] | None) -> list[str]:
+    """Причины, по которым «Коррекция размера макета» изменила масштаб; ``[]`` — масштаб 1.
+
+    Принимает ``state.json`` исправления или его ``summary``. Проверяется только план
+    ``size_correction``: остальные планы геометрию не меняют, а оценка масштаба по их
+    сравнению могла бы дать ложный запрет.
+    """
+    if not isinstance(state_or_summary, Mapping):
+        return []
+    summary = state_or_summary.get("summary", state_or_summary)
+    if not isinstance(summary, Mapping):
+        return []
+    plan = summary.get("plan_key")
+    if plan is None:
+        described = state_or_summary.get("plan")
+        plan = described.get("key") if isinstance(described, Mapping) else described
+    if plan != BLEED_PLAN_KEY:
+        return []
+    reasons: list[str] = []
+    for label, page in _pages(summary):
+        if page.get("distortion") is True:
+            reasons.append(f"{label}пропорции макета искажены")
+            continue
+        for axis in ("scale_x", "scale_y"):
+            scale = _number(page.get(axis))
+            if scale is not None and abs(scale - 1.0) > SCALE_TOLERANCE:
+                reasons.append(f"{label}макет масштабирован ({scale * 100:.1f} %)")
+                break
+    return reasons
+
+
 def bleed_only_verdict(
     summary: Mapping[str, Any],
     *,

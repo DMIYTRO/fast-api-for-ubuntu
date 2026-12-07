@@ -66,7 +66,7 @@ def env(tmp_path):
     pdf_dir = tmp_path / "PDF"
     pdf_dir.mkdir()
     source = make_pdf(pdf_dir / "order.pdf", 104, 204)
-    fixed = make_pdf(tmp_path / "fixed_source.pdf", 103, 214, scale_y=1.05)
+    fixed = make_pdf(tmp_path / "fixed_source.pdf", 103, 214)
     client = FakeClient(tmp_path / "jobs", fixed)
     return SimpleNamespace(tmp=tmp_path, source=source, fixed=fixed, client=client, service=CallasFixService(client))
 

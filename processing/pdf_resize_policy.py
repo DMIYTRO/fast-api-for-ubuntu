@@ -1,27 +1,31 @@
 """Коррекция размера страниц PDF через QuickFix callas pdfToolbox.
 
-Макет никогда не растягивается и не ужимается ради размера. Для каждой страницы
-выбирается наименее разрушительный способ (по порядку):
+Макет никогда не масштабируется: ни растяжения, ни пропорционального уменьшения или
+увеличения (с 2026-12-07 убрано и уменьшение ради низкого разрешения, заказ 26339519).
+Остаются только обрезка и дорисовка полей. Для каждой страницы выбирается наименее
+разрушительный способ (по порядку):
 
+0. ``canvas`` по рамке клиента (``_client_box_plan``): у страницы есть BleedBox / TrimBox /
+   CropBox внутри MediaBox (рамка изделия меньше рамки материала) и её размер — ожидаемый
+   формат (или TrimBox + 2 вылета) с допуском ``metadata_tolerance_mm``: MediaBox
+   обрезается ровно до этой рамки (несимметрично, ``PdfPagePlan.edges_mm``), без масштаба и
+   автоматически при любой величине обрезки — клиент сам указал изделие.
 1. ``reveal`` — страница меньше формата, а фоновый объект уже заходит за её край:
    страница раздвигается (``enlarge_pages``) и скрытые вылеты становятся видимыми.
    Содержимое не масштабируется, DPI не меняется.
-2. ``shrink`` — единственное масштабирование: страница больше формата, а разрешение
-   картинок ниже ``min_dpi`` и пропорциональное уменьшение поднимает его до ``min_dpi``
-   (``low_dpi_rescue``, ``scale_pages fit_from_outside_cut_page``). Правила ``analyze_resample``.
-3. ``canvas`` — без масштабирования (``analyze_canvas``): лишнее обрезается по центру,
+2. ``canvas`` — без масштабирования (``analyze_canvas``): лишнее обрезается по центру,
    недостающее добавляется белым полем сдвигом MediaBox (``set_page_box``, знаковые
    смещения краёв в ``PdfPagePlan.enlarge_mm``). Пределы на один край: до ``auto_crop_mm``
    (4 мм) автоматически, до ``confirm_crop_mm`` (10 мм) с подтверждением оператора, больше —
    отказ. Дорисовка вылетов Callas (``callas_auto_bleed``)
    идёт до этой лестницы, при осмотре файла; сюда файл попадает, если она не подошла.
 
-Растяжение (``stretch``) и пропорциональное увеличение (``fill``) больше не строятся;
+Растяжение (``stretch``), увеличение (``fill``) и уменьшение (``shrink``) больше не строятся;
 константы и ветки QuickFix остались для чтения старых прогонов.
 
 Файлы с меткой «без масштабирования» в имени (``PrePressProfile.no_scale_name_markers``:
 ``(SRA3P)``, ``(SRA3)``, ``(BAN)``) не проходят лестницу: единственный способ —
-``canvas``; reveal и исключение низкого разрешения не рассматриваются.
+``canvas`` (по рамке клиента или по центру); reveal не рассматривается.
 
 Пороги reveal и ``canvas`` одинаковые и считаются на ОДИН край (прирост или обрезка делятся
 поровну): ``auto_crop_mm`` / ``confirm_crop_mm`` профиля (4 / 10 мм); у файлов с меткой —
@@ -40,14 +44,7 @@ from typing import Any, Iterable, Mapping
 
 from config.profiles import DEFAULT_SHRINK_AUTO_MAX_MM, DEFAULT_SHRINK_CONFIRM_MAX_PCT
 
-from .resample_policy import (
-    METHOD_CANVAS,
-    ResampleDecision,
-    analyze_canvas,
-    analyze_resample,
-    is_shrink,
-    low_dpi_rescue,
-)
+from .resample_policy import METHOD_CANVAS, ResampleDecision, analyze_canvas
 
 #: Имя переменной профиля, из которой QuickFix читает JSON.
 QUICKFIX_VARIABLE = "quickfix_config"
@@ -99,6 +96,11 @@ class PdfPagePlan:
     enlarge_mm: tuple[float, float]
     effective_dpi: tuple[float, float]
     reason: str
+    #: ``canvas`` по рамке клиента: сдвиг каждого края MediaBox (left, bottom, right, top), мм,
+    #: со знаком (+ наружу, − внутрь). ``None`` — края сдвигаются поровну (``enlarge_mm``).
+    edges_mm: tuple[float, float, float, float] | None = None
+    #: Рамка клиента, по которой обрезана страница (``TrimBox``, ``BleedBox``, ``CropBox``).
+    client_box: str = ""
 
     @property
     def distortion_pct(self) -> float:
@@ -144,24 +146,6 @@ def _by_edge(edge_mm: float, limits: PdfResizeLimits) -> ResampleDecision:
     return ResampleDecision.REJECT
 
 
-def _fill_plan(actual, target, dpi, limits) -> PdfPagePlan:
-    plan = analyze_resample(
-        actual, target, (dpi, dpi),
-        min_dpi=limits.min_dpi,
-        metadata_tolerance_mm=limits.metadata_tolerance_mm,
-        auto_crop_mm=limits.auto_mm,
-        confirm_crop_mm=limits.confirm_mm,
-        allow_rotation=False,
-        shrink_auto_mm=limits.shrink_auto_mm,
-        shrink_confirm_pct=limits.shrink_confirm_pct,
-    )
-    method = METHOD_SHRINK if is_shrink(actual, target, limits.metadata_tolerance_mm) else METHOD_FILL
-    return PdfPagePlan(
-        plan.decision, method, target, (plan.scale, plan.scale), plan.crop_mm,
-        (0.0, 0.0), plan.effective_dpi, plan.reason,
-    )
-
-
 def _reveal_plan(actual, target, dpi, hidden, limits) -> PdfPagePlan | None:
     grow = (target[0] - actual[0], target[1] - actual[1])
     if min(grow) < -limits.metadata_tolerance_mm - _EPSILON:
@@ -177,16 +161,6 @@ def _reveal_plan(actual, target, dpi, hidden, limits) -> PdfPagePlan | None:
         f"скрытые вылеты макета показаны: страница раздвинута на "
         f"{side[0]:.2f}/{side[1]:.2f} мм с каждой стороны без масштабирования",
     )
-
-
-def _rescue_plan(actual, target, dpi, limits) -> PdfPagePlan | None:
-    """Пропорциональное уменьшение страницы с низким разрешением (``low_dpi_rescue``)."""
-    if not low_dpi_rescue(actual, target, dpi, limits.min_dpi, limits.metadata_tolerance_mm):
-        return None
-    plan = _fill_plan(actual, target, dpi, limits)
-    if plan.method != METHOD_SHRINK or plan.decision == ResampleDecision.REJECT:
-        return None
-    return plan
 
 
 def _canvas_plan(actual, target, dpi, limits, *, marked: bool = False) -> PdfPagePlan:
@@ -205,6 +179,80 @@ def _canvas_plan(actual, target, dpi, limits, *, marked: bool = False) -> PdfPag
     )
 
 
+#: Рамки клиента в порядке предпочтения: BleedBox — изделие с вылетами, TrimBox — сам формат
+#: (у эталонов с вылетом внутри, (SRA3)/(SRA3P), тоже совпадает с целью), CropBox — видимая
+#: область.
+CLIENT_BOXES = ("BleedBox", "TrimBox", "CropBox")
+
+
+def box_insets_mm(
+    mediabox: tuple[float, float, float, float],
+    box: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """Отступы рамки от краёв MediaBox (left, bottom, right, top), мм; > 0 — рамка внутри.
+
+    Координаты — как их отдаёт PyMuPDF (``PdfPageInfo``): MediaBox — в координатах PDF,
+    остальные боксы — x как в PDF, y от ВЕРХНЕГО края MediaBox вниз.
+    """
+    to_mm = 25.4 / 72.0
+    height = mediabox[3] - mediabox[1]
+    return (
+        (box[0] - mediabox[0]) * to_mm,
+        (height - box[3]) * to_mm,
+        (mediabox[2] - box[2]) * to_mm,
+        box[1] * to_mm,
+    )
+
+
+def _client_box_plan(
+    actual: tuple[float, float],
+    target: tuple[float, float],
+    dpi: float,
+    boxes: Mapping[str, tuple[float, float, float, float]],
+    bleed_mm: float,
+    tolerance_mm: float,
+) -> PdfPagePlan | None:
+    """Обрезка MediaBox до рамки клиента нужного размера, без масштаба; иначе ``None``.
+
+    ``boxes`` — отступы рамок от MediaBox (``box_insets_mm``). Рамка подходит, если она
+    целиком внутри MediaBox, хотя бы с одного края меньше её и её размер равен ``target``
+    (TrimBox — также ``target`` минус два вылета: тогда берётся TrimBox с вылетами, если они
+    помещаются в MediaBox) с допуском ``tolerance_mm``. Остаток допуска делится поровну на
+    два края, так что страница получается ровно ``target``.
+    """
+    for name in CLIENT_BOXES:
+        insets = boxes.get(name)
+        if insets is None or min(insets) < -_EPSILON or max(insets) <= _EPSILON:
+            continue
+        variants = [insets]
+        if name == "TrimBox" and bleed_mm > 0:
+            grown = tuple(value - bleed_mm for value in insets)
+            if min(grown) >= -_EPSILON:
+                variants.append(grown)
+        for left, bottom, right, top in variants:
+            size = (actual[0] - left - right, actual[1] - bottom - top)
+            if any(abs(s - t) > tolerance_mm + _EPSILON for s, t in zip(size, target)):
+                continue
+            half = ((target[0] - size[0]) / 2.0, (target[1] - size[1]) / 2.0)
+            edges = (-left + half[0], -bottom + half[1], -right + half[0], -top + half[1])
+            edges = tuple(round(value, 3) for value in edges)
+            if max(abs(value) for value in edges) <= _EPSILON:
+                continue
+            label = name if (left, bottom, right, top) == insets else f"{name} + вылеты"
+            return PdfPagePlan(
+                ResampleDecision.AUTO_CORRECT, METHOD_CANVAS, target, (1.0, 1.0),
+                (max(0.0, actual[0] - target[0]), max(0.0, actual[1] - target[1])),
+                ((target[0] - actual[0]) / 2.0, (target[1] - actual[1]) / 2.0),
+                (dpi, dpi),
+                f"обрезка по рамке клиента {label} без масштабирования: "
+                f"слева {-edges[0]:.2f}, справа {-edges[2]:.2f}, снизу {-edges[1]:.2f}, "
+                f"сверху {-edges[3]:.2f} мм",
+                edges_mm=edges,
+                client_box=label,
+            )
+    return None
+
+
 def plan_pdf_page_resize(
     actual_mm: tuple[float, float],
     expected_mm: tuple[float, float],
@@ -212,12 +260,16 @@ def plan_pdf_page_resize(
     limits: PdfResizeLimits,
     hidden_margins_mm: Iterable[tuple[float, float]] = (),
     no_scale: bool = False,
+    client_boxes: Mapping[str, tuple[float, float, float, float]] | None = None,
+    bleed_mm: float = 0.0,
 ) -> PdfPagePlan:
     """Лучший план для страницы среди способов и двух ориентаций целевого формата.
 
-    Сначала — мягчайшее решение (принять → авто → подтверждение → отказ), при равном —
-    способ по порядку reveal → shrink (только низкое разрешение) → canvas, затем меньшее
-    изменение холста. Растяжения и пропорционального увеличения нет.
+    Если у страницы есть рамка клиента нужного размера (``client_boxes``, отступы от
+    MediaBox — ``box_insets_mm``), а сама страница в формат не попадает, — обрезка ровно по
+    ней (``_client_box_plan``), и для файлов с меткой «без масштабирования» тоже.
+    Иначе сначала — мягчайшее решение (принять → авто → подтверждение → отказ), при равном —
+    способ по порядку reveal → canvas, затем меньшее изменение холста. Масштабирования нет.
 
     50×90 и 90×50 равноправны: страница не поворачивается, ориентация цели берётся
     та, что ближе к странице.
@@ -227,6 +279,17 @@ def plan_pdf_page_resize(
     вытягивание не рассматриваются. Из двух ориентаций — с мягчайшим решением, затем с
     меньшим изменением холста.
     """
+    in_format = any(
+        all(abs(a - t) <= limits.metadata_tolerance_mm + _EPSILON for a, t in zip(actual_mm, target))
+        for target in (expected_mm, (expected_mm[1], expected_mm[0]))
+    )
+    if client_boxes and not in_format:
+        for target in (expected_mm, (expected_mm[1], expected_mm[0])):
+            plan = _client_box_plan(
+                actual_mm, target, min_page_dpi, client_boxes, bleed_mm, limits.metadata_tolerance_mm
+            )
+            if plan is not None:
+                return plan
     if no_scale:
         return min(
             (
@@ -247,9 +310,6 @@ def plan_pdf_page_resize(
         reveal = _reveal_plan(actual_mm, target, min_page_dpi, hidden, limits)
         if reveal is not None:
             candidates.append(reveal)
-        rescue = _rescue_plan(actual_mm, target, min_page_dpi, limits)
-        if rescue is not None:
-            candidates.append(rescue)
     return min(
         candidates,
         key=lambda plan: (
@@ -306,14 +366,18 @@ def build_resize_quickfix(plans: Mapping[int, PdfPagePlan], bleed_mm: float) -> 
 
     by_mode: dict[str, list[int]] = {}
     enlarge: dict[tuple[float, float], list[int]] = {}
-    canvas: dict[tuple[float, float], list[int]] = {}
+    canvas: dict[tuple[float, float, float, float], list[int]] = {}
     for number, plan in sorted(plans.items()):
         if plan.method == METHOD_REVEAL:
             key = (round(plan.enlarge_mm[0], 3), round(plan.enlarge_mm[1], 3))
             enlarge.setdefault(key, []).append(number)
         elif plan.method == METHOD_CANVAS:
-            key = (round(plan.enlarge_mm[0], 3), round(plan.enlarge_mm[1], 3))
-            if key != (0.0, 0.0):  # страница уже точно в формате — MediaBox не трогаем
+            if plan.edges_mm is not None:  # по рамке клиента: (left, bottom, right, top)
+                key = tuple(round(value, 3) for value in plan.edges_mm)
+            else:
+                side_w, side_h = round(plan.enlarge_mm[0], 3), round(plan.enlarge_mm[1], 3)
+                key = (side_w, side_h, side_w, side_h)
+            if any(key):  # страница уже точно в формате — MediaBox не трогаем
                 canvas.setdefault(key, []).append(number)
         else:
             mode = "stretch_to_fill" if plan.method == METHOD_STRETCH else "fit_from_outside_cut_page"
@@ -358,9 +422,9 @@ def build_resize_quickfix(plans: Mapping[int, PdfPagePlan], bleed_mm: float) -> 
                 {
                     **_box("MediaBox", 0),
                     "page_selector": _selector(pages, total),
-                    "left": side_w, "bottom": side_h, "right": side_w, "top": side_h,
+                    "left": left, "bottom": bottom, "right": right, "top": top,
                 }
-                for (side_w, side_h), pages in canvas.items()
+                for (left, bottom, right, top), pages in canvas.items()
             ],
         })
     fixes.append({

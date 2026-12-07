@@ -140,9 +140,11 @@ def test_vector_pdf_twice_the_format_is_rejected() -> None:
     assert _pdf_plan((188.5, 108.5)).decision == ResampleDecision.REJECT
 
 
-def test_pdf_low_dpi_page_rescued_by_shrink_is_automatic() -> None:
+def test_pdf_low_dpi_oversize_page_is_not_shrunk() -> None:
+    # Уменьшение ради разрешения убрано 2026-12-07: только обрезка, 47/27 мм с края — отказ.
     plan = _pdf_plan((188.0, 108.0), dpi=150.0)
-    assert (plan.method, plan.decision) == (METHOD_SHRINK, ResampleDecision.AUTO_CORRECT)
+    assert (plan.method, plan.decision) == (METHOD_CANVAS, ResampleDecision.REJECT)
+    assert plan.scale == (1.0, 1.0)
 
 
 def test_pdf_is_never_stretched() -> None:
@@ -188,14 +190,13 @@ def test_side_equal_to_format_within_noise_is_not_a_shrink() -> None:
     assert (plan.method, plan.decision) == (METHOD_CANVAS, ResampleDecision.AUTO_CORRECT)
 
 
-def test_rescue_and_canvas_quickfix_use_own_instructions_and_fit_variable_limit() -> None:
-    rescue = _pdf_plan((188.0, 108.0), dpi=150.0)
-    canvas = _pdf_plan((89.0, 51.0))
-    config = build_resize_quickfix({1: rescue, 2: canvas}, 2.0)
+def test_canvas_quickfix_pages_get_own_instructions_and_fit_variable_limit() -> None:
+    crop = _pdf_plan((97.0, 57.0))
+    pad = _pdf_plan((89.0, 51.0))
+    config = build_resize_quickfix({1: crop, 2: pad}, 2.0)
     kinds = [fix["quickfix"] for fix in config["quickfixes"]]
-    assert kinds == ["scale_pages", "set_page_box", "set_page_box"]
-    modes = [i["page_scale_mode"] for i in config["quickfixes"][0]["instructions"]]
-    assert modes == ["fit_from_outside_cut_page"]
+    assert kinds == ["set_page_box", "set_page_box"]
+    assert len(config["quickfixes"][0]["instructions"]) == 2
     assert len(quickfix_variable(config)) <= MAX_VARIABLE_LENGTH
 
 
@@ -240,13 +241,13 @@ def test_raster_smaller_than_format_gets_white_margins_not_enlarged() -> None:
     assert "белые поля" in check.size_fix["detail"] and "увеличение" not in check.size_fix["detail"]
 
 
-def test_low_resolution_raster_bigger_than_format_is_shrunk_to_reach_min_dpi() -> None:
-    # Макет 188x108 мм при 150 DPI — тот же 94x54 при 300 DPI: масштаб поднимает разрешение.
+def test_low_resolution_raster_bigger_than_format_is_not_shrunk() -> None:
+    # Макет 188x108 мм при 150 DPI (тот же 94x54 при 300 DPI) раньше уменьшался; с
+    # 2026-12-07 масштаба нет: обрезка 47/27 мм с края больше предела — отказ.
     check = _raster((188.0, 108.0), dpi=150.0)
     _processor()._validate_file(check)
-    assert check.resample_decision == "auto_correct" and not check.canvas_correction
-    assert check.resample_scale < 1.0
-    assert check.size_fix["method"] == "shrink" and "уменьшение" in check.size_fix["detail"]
+    assert check.resample_decision == "reject" and not check.needs_resample
+    assert check.resample_scale == 1.0 and check.size_fix is None
 
 
 def test_normal_resolution_raster_twice_the_format_is_rejected_not_shrunk() -> None:

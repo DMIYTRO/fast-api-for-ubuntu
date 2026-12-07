@@ -252,29 +252,6 @@ def analyze_canvas(
     return ResamplePlan(decision, target_mm, 0, 1.0, crop, (dpi[0], dpi[1]), reason)
 
 
-def low_dpi_rescue(
-    actual_mm: tuple[float, float],
-    target_mm: tuple[float, float],
-    source_dpi: float,
-    min_dpi: float,
-    metadata_tolerance_mm: float,
-) -> bool:
-    """Единственный случай, когда большой макет уменьшают масштабом, а не обрезают.
-
-    Макет больше формата по обеим сторонам, его разрешение ниже ``min_dpi``, а
-    пропорциональное уменьшение до формата поднимает разрешение до ``min_dpi`` (макет
-    визитки с 150 вместо 300 точек на дюйм): без масштаба такой файл остался бы
-    низкого разрешения. Векторные страницы (``source_dpi`` = inf) сюда не попадают.
-    """
-    if not is_shrink(actual_mm, target_mm, metadata_tolerance_mm):
-        return False
-    if not math.isfinite(source_dpi) or source_dpi <= 0:
-        return False
-    scale = max(target_mm[0] / actual_mm[0], target_mm[1] / actual_mm[1])
-    epsilon = 0.01
-    return source_dpi + epsilon < min_dpi and source_dpi / scale + epsilon >= min_dpi
-
-
 def analyze_size_without_stretch(
     actual_mm: tuple[float, float],
     target_mm: tuple[float, float],
@@ -289,28 +266,16 @@ def analyze_size_without_stretch(
     shrink_auto_mm: float | None,
     shrink_confirm_pct: float | None,
 ) -> ResamplePlan:
-    """План приведения к формату без растяжения и без ужатия макета.
+    """План приведения к формату без масштабирования: только обрезка и белые поля.
 
     Лишнее обрезается по центру, недостающее добавляется белым полем (``analyze_canvas``,
     масштаб 1.0, пределы ``canvas_*_edge_mm`` на один край; обычные файлы передают сюда
-    ``auto_crop_mm`` / ``confirm_crop_mm`` профиля). Исключение — ``low_dpi_rescue``: макет больше
-    формата с низким разрешением уменьшается пропорционально (``analyze_resample``, масштаб
-    < 1), потому что только так он набирает ``min_dpi``. Увеличение масштабом не применяется.
-    Способ по плану: ``plan.scale < 1`` — уменьшение, иначе холст.
+    ``auto_crop_mm`` / ``confirm_crop_mm`` профиля). Уменьшение ради низкого разрешения
+    (``low_dpi_rescue``) убрано 2026-12-07: макет никогда не масштабируется, о низком DPI
+    сообщает правило метаданных. ``auto_crop_mm``, ``confirm_crop_mm``, ``shrink_*`` и
+    ``min_dpi`` остались в подписи ради вызывающих.
     """
-    if low_dpi_rescue(actual_mm, target_mm, min(dpi), min_dpi, metadata_tolerance_mm):
-        scaled = analyze_resample(
-            actual_mm, target_mm, dpi,
-            min_dpi=min_dpi,
-            metadata_tolerance_mm=metadata_tolerance_mm,
-            auto_crop_mm=auto_crop_mm,
-            confirm_crop_mm=confirm_crop_mm,
-            allow_rotation=False,
-            shrink_auto_mm=shrink_auto_mm,
-            shrink_confirm_pct=shrink_confirm_pct,
-        )
-        if scaled.decision in {ResampleDecision.AUTO_CORRECT, ResampleDecision.ASK_CONFIRMATION}:
-            return scaled
+    del auto_crop_mm, confirm_crop_mm, shrink_auto_mm, shrink_confirm_pct
     return analyze_canvas(
         actual_mm, target_mm, dpi,
         min_dpi=min_dpi,

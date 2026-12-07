@@ -43,6 +43,7 @@ from .pdf_resize_policy import (
     METHOD_SHRINK,
     METHOD_STRETCH,
     PdfResizeLimits,
+    box_insets_mm,
     page_min_dpi,
     plan_pdf_page_resize,
     worst_plan,
@@ -981,9 +982,24 @@ class BatchProcessor:
                 limits,
                 getattr(page, "hidden_margins_mm", ()),
                 no_scale=check.no_scale,
+                client_boxes=self._client_boxes(page),
+                bleed_mm=self.size_extra_mm / 2.0,
             )
             for page in pages
         }
+
+    @staticmethod
+    def _client_boxes(page: object) -> "dict[str, tuple[float, float, float, float]]":
+        """Отступы BleedBox / TrimBox / CropBox страницы от MediaBox, мм (``box_insets_mm``)."""
+        mediabox = getattr(page, "mediabox", None)
+        if not mediabox:
+            return {}
+        boxes = {}
+        for name, attribute in (("BleedBox", "bleedbox"), ("TrimBox", "trimbox"), ("CropBox", "cropbox")):
+            box = getattr(page, attribute, None)
+            if box:
+                boxes[name] = box_insets_mm(tuple(mediabox), tuple(box))
+        return boxes
 
     def _record_pdf_resize(self, check: FileCheck, plans: "dict[int, object]") -> None:
         plan = worst_plan(plans.values())
@@ -1060,6 +1076,8 @@ class BatchProcessor:
 
     @staticmethod
     def _pdf_resize_detail(plan) -> str:
+        if plan.method == METHOD_CANVAS and getattr(plan, "edges_mm", None) is not None:
+            return plan.reason
         if plan.method == METHOD_CANVAS:
             # enlarge_mm у canvas — сдвиг краёв MediaBox со знаком (+ поле, − обрезка).
             pad = tuple(max(value, 0.0) for value in plan.enlarge_mm)
@@ -1150,7 +1168,7 @@ class BatchProcessor:
             ]
         else:
             # Без растяжения и ужатия: лишнее обрезается, недостающее — белое поле;
-            # масштаб только у макета с низким разрешением (``low_dpi_rescue``).
+            # масштаба нет (уменьшение ради низкого DPI убрано 2026-12-07).
             plans = [
                 analyze_size_without_stretch(
                     actual,
@@ -2112,6 +2130,10 @@ class BatchProcessor:
                     "scale": [round(value, 5) for value in plan.scale],
                     "crop_mm": list(plan.crop_mm),
                     "enlarge_mm": list(plan.enlarge_mm),
+                    **(
+                        {"edges_mm": list(plan.edges_mm), "client_box": plan.client_box}
+                        if getattr(plan, "edges_mm", None) is not None else {}
+                    ),
                 }
                 for number, plan in sorted(plans.items())
             ],
