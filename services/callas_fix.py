@@ -41,7 +41,14 @@ from uuid import uuid4
 from config.callas_plans import CALLAS_PLANS, CallasPlan
 from core.fix_compare import FixCompareError, build_fix_comparison
 from services.callas.errors import CallasError
-from services.callas_bleed import BLEED_PLAN_KEY, TRIM_METRIC_VERSION, bleed_only_verdict, profile_bleed_mm
+from services.callas_bleed import (
+    BLEED_PLAN_KEY,
+    SCALED_FIX_MESSAGE,
+    TRIM_METRIC_VERSION,
+    bleed_only_verdict,
+    profile_bleed_mm,
+    scaling_reasons,
+)
 from services.pdf_routing import STATUS_FOLDERS
 from services.print_change_codes import file_change_codes
 
@@ -232,12 +239,18 @@ def comparison_payload(
     if not state:
         return None
     images = state.get("images") or {}
+    scaled = scaling_reasons(state)
+    if scaled:
+        can_accept = False
     # Метка завершения в URL: новое исправление того же заказа не показывает старые картинки из кэша.
     version = f"?v={quote(str(state.get('finished_at') or ''), safe='')}" if state.get("finished_at") else ""
     return {
         "status": status or state.get("status") or STATUS_FAILED,
         "source_only": source_only,
         "can_accept": can_accept,
+        # Масштабирующее исправление не принимается (``decide`` отвечает 409).
+        "accept_blocked": SCALED_FIX_MESSAGE if scaled else None,
+        "scaled_reasons": scaled,
         "applied": applied,
         "plan": state.get("plan") or None,
         "error": state.get("error"),
@@ -700,6 +713,8 @@ class CallasFixService:
         state = self.read_state(pdf)
         if state and state_for_run(state, pdf, run_id) is None:
             raise CallasFixError(OTHER_RUN_MESSAGE, status_code=409, code="callas_fix_other_run")
+        if state and decision == "accept" and scaling_reasons(state):
+            raise CallasFixError(SCALED_FIX_MESSAGE, status_code=409, code="callas_fix_scaled")
         if state and state.get("status") == STATUS_ACCEPTED and decision == "accept":
             return state
         decidable = {STATUS_READY, STATUS_ACCEPTED} if redecide_accepted else {STATUS_READY}

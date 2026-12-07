@@ -59,7 +59,7 @@ class SourceFixCase(unittest.TestCase):
         self.temporary_directory = tempfile.TemporaryDirectory(dir=control_panel.PROJECT_DIR)
         self.root = Path(self.temporary_directory.name)
         self.face = make_pdf(self.root / FACE, 97, 97)
-        self.back = make_pdf(self.root / BACK, 97, 97, scale_y=0.9)
+        self.back = make_pdf(self.root / BACK, 97, 97)
         self.originals = {path: path.read_bytes() for path in (self.face, self.back)}
         # Результат callas: страница 101×101 (поля дорисованы), как в реальном случае.
         fixed = make_pdf(self.root.parent / f"{self.root.name}-fixed.pdf", 101, 101)

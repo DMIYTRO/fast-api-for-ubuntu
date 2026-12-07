@@ -89,6 +89,18 @@ describe("FixComparison", () => {
     expect(onReject).toHaveBeenCalledTimes(1);
   });
 
+  it("offers only reject when Callas changed the layout scale", async () => {
+    setup();
+    const onReject = vi.fn();
+    const blocked = "Callas изменил масштаб макета — такое исправление принять нельзя";
+    const host = mount({ comparison: { ...base, status: "ready", accept_blocked: blocked } }, { onReject });
+    await nextTick();
+    expect(host.textContent).toContain(blocked);
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent.includes("Принять"))).toBe(false);
+    byText(host, "Отклонить").click();
+    expect(onReject).toHaveBeenCalledTimes(1);
+  });
+
   it("disables decision buttons while busy", async () => {
     setup();
     const onAccept = vi.fn();

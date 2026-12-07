@@ -70,7 +70,7 @@ class CallasFixApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory(dir=control_panel.PROJECT_DIR)
         self.root = Path(self.temporary_directory.name)
-        fixed = make_pdf(self.root / "fixed_source.pdf", 103, 214, scale_y=1.05)
+        fixed = make_pdf(self.root / "fixed_source.pdf", 103, 214)
         self.client_double = FakeClient(self.root / "jobs", fixed)
         service = CallasFixService(self.client_double) if self.enabled else None
         settings = Settings(

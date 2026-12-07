@@ -139,13 +139,14 @@ def test_bigger_oversize_asks_and_huge_is_rejected() -> None:
     assert _plan((630.0, 400.0), expected=(600.0, 400.0)).decision == ResampleDecision.REJECT
 
 
-def test_low_resolution_oversize_is_scaled_to_reach_min_dpi() -> None:
-    # Единственное масштабирование: 240 dpi при уменьшении до формата дают 254 dpi.
+def test_low_resolution_oversize_is_not_scaled() -> None:
+    # С 2026-12-07 масштаба нет и ради низкого разрешения (заказ 26339519): 240 dpi при
+    # уменьшении до формата дали бы 254 dpi, но страница только обрезается, а 18 мм с края
+    # больше предела — отказ «пришлите макет нужного размера».
     plan = _rescue()
-    assert plan.method == METHOD_SHRINK
-    assert plan.decision == ResampleDecision.AUTO_CORRECT
-    assert plan.scale[0] == plan.scale[1] < 1.0
-    assert min(plan.effective_dpi) >= 250
+    assert plan.method == METHOD_CANVAS
+    assert plan.scale == (1.0, 1.0)
+    assert plan.decision == ResampleDecision.REJECT
 
 
 def test_scaling_is_not_used_when_it_does_not_reach_min_dpi_or_page_is_vector() -> None:
@@ -187,15 +188,12 @@ def test_canvas_quickfix_moves_mediabox_and_sets_boxes_from_it() -> None:
     ]
 
 
-def test_low_resolution_quickfix_scales_proportionally_and_sets_boxes() -> None:
-    config = build_resize_quickfix({1: _rescue(), 2: _rescue()}, 2.0)
-    scale, boxes = config["quickfixes"]
-    assert scale["quickfix"] == "scale_pages"
-    assert scale["instructions"] == [{
-        "page_selector": "all", "short_edge": 404.0, "long_edge": 604.0, "unit": "mm",
-        "page_scale_mode": "fit_from_outside_cut_page",
-    }]
-    assert boxes["quickfix"] == "set_page_box"
+def test_no_plan_produces_scale_pages() -> None:
+    plans = {1: _rescue(), 2: _fill(), 3: _plan((600.0, 400.0), expected=(604.0, 404.0), hidden=[(2.0, 2.0)])}
+    for plan in plans.values():
+        assert plan.scale == (1.0, 1.0)
+    config = build_resize_quickfix({1: _fill(), 2: _fill()}, 2.0)
+    assert "scale_pages" not in [fix["quickfix"] for fix in config["quickfixes"]]
 
 
 def test_mixed_orientation_uses_same_config_and_fits_variable_limit() -> None:
@@ -209,23 +207,23 @@ def test_mixed_orientation_uses_same_config_and_fits_variable_limit() -> None:
 
 def test_methods_per_page_get_own_selectors_and_fit_variable_limit() -> None:
     reveal = _plan((600.0, 400.0), expected=(604.0, 404.0), hidden=[(2.0, 2.0)])
-    rescue = _rescue()
-    assert (reveal.method, rescue.method) == (METHOD_REVEAL, METHOD_SHRINK)
-    config = build_resize_quickfix({1: reveal, 2: rescue}, 2.0)
+    crop = _plan((608.0, 408.0), expected=(604.0, 404.0))
+    assert (reveal.method, crop.method) == (METHOD_REVEAL, METHOD_CANVAS)
+    config = build_resize_quickfix({1: reveal, 2: crop}, 2.0)
     kinds = [fix["quickfix"] for fix in config["quickfixes"]]
-    assert kinds == ["enlarge_pages", "scale_pages", "set_page_box"]
+    assert kinds == ["enlarge_pages", "set_page_box", "set_page_box"]
     enlarge = config["quickfixes"][0]["instructions"]
     assert [(i["page_selector"], i["which_edges"], i["enlarge_by"]) for i in enlarge] == [
         ("1", "left_and_right", 2.0), ("1", "top_and_bottom", 2.0),
     ]
-    scale = config["quickfixes"][1]["instructions"]
-    assert [(i["page_selector"], i["page_scale_mode"]) for i in scale] == [("2", "fit_from_outside_cut_page")]
+    canvas = config["quickfixes"][1]["instructions"]
+    assert [(i["page_selector"], i["left"], i["top"]) for i in canvas] == [("2", -2.0, -2.0)]
     # Худший реальный случай (PDF заказа — не больше двух страниц): разные способы и
     # раздвигание по обеим осям на разную величину укладываются в лимит переменной.
     worst = build_resize_quickfix(
         {
             1: _plan((600.4, 400.6), expected=(604.0, 404.0), hidden=[(2.0, 2.0)]),
-            2: _rescue(),
+            2: _plan((607.3, 409.1), expected=(604.0, 404.0)),
         },
         2.0,
     )

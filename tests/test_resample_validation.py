@@ -34,19 +34,18 @@ class ResampleValidationTests(unittest.TestCase):
         self.assertEqual(check.resample_decision, "reject")
         self.assertTrue(any("пришлите макет нужного размера" in error for error in check.errors))
 
-    def test_allows_proportional_downsample_in_matching_orientation(self):
-        # 428 x 304 mm is exactly twice the required 214 x 152 mm layout; at 150 DPI the
-        # shrink raises the resolution to 300 DPI, so it stays automatic.
+    def test_low_dpi_double_size_is_not_downsampled(self):
+        # 428 x 304 mm is twice the required 214 x 152 mm at 150 DPI. Since 2026-12-07 a
+        # layout is never scaled (order 26339519), not even to reach 300 DPI: size error.
         check = self.make_check((428.0, 304.0), (2528, 1795))
         check.dpi = check.dpi_x = check.dpi_y = 150.0
 
         self.processor._validate_file(check)
 
-        self.assertTrue(check.needs_resample)
-        self.assertEqual(check.resample_target_mm, (214.0, 152.0))
-        self.assertFalse(check.errors)
-        self.assertEqual(check.size_fix["method"], "shrink")
-        self.assertTrue(check.size_fix["auto"])
+        self.assertFalse(check.needs_resample)
+        self.assertEqual(check.resample_decision, "reject")
+        self.assertIsNone(check.size_fix)
+        self.assertTrue(any("пришлите макет нужного размера" in error for error in check.errors))
 
     def test_large_high_dpi_downsample_is_a_size_error(self):
         # The same layout at 300 DPI: twice the format (−50%) is another format, not a

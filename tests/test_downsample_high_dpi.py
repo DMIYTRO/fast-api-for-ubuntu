@@ -98,15 +98,14 @@ def test_wrong_size_files_keep_their_own_correction_not_downsample_marker():
 # --- крупный размер / низкий DPI уже работает через AUTO_CORRECT ----------
 
 
-def test_oversize_150_dpi_file_is_auto_corrected_to_300_dpi_effective():
-    # 178x178 мм при 150 DPI, заказ 85x85 (+4 мм вылет = 89x89)
+def test_oversize_150_dpi_file_is_not_shrunk():
+    # 178x178 мм при 150 DPI, заказ 85x85 (+4 мм вылет = 89x89): с 2026-12-07 макет не
+    # уменьшается ради разрешения — ошибка размера, а не коррекция.
     check = _validate(_check((178.0, 178.0), 150.0, product=(85.0, 85.0)))
 
-    assert check.resample_decision == "auto_correct"
-    assert check.needs_resample
-    assert check.resample_target_mm == (89.0, 89.0)
-    assert check.resample_effective_dpi == pytest.approx((300.0, 300.0))
-    assert check.errors == []
+    assert check.resample_decision == "reject"
+    assert not check.needs_resample
+    assert any("пришлите макет нужного размера" in error for error in check.errors)
     assert check.downsampled_from_dpi is None
 
 
@@ -192,24 +191,6 @@ def test_pdf_is_built_from_downsampled_file_and_source_is_untouched(tmp_path):
 
 
 @needs_magick
-def test_oversize_low_dpi_file_builds_pdf_at_300_dpi(tmp_path):
-    source = tmp_path / "T_(85x85)_4-0_(7-2)_face.tif"
-    _make_tiff(source, "1051x1051", 150)  # 178x178 мм при 150 DPI
-    processor = BatchProcessor(
-        tmp_path, tmp_path / "PDF", callas_client=FakeCallas(tmp_path / "share")
-    )
-
-    orders = processor.inspect_orders()
-    assert orders[0].files[0].resample_decision == "auto_correct"
-    results = processor.create_pdfs(orders)
-
-    assert results[0][2] is None, results[0][2]
-    with pymupdf.open(results[0][1]) as document:
-        assert document[0].rect.width == pytest.approx(89 * 72 / 25.4, abs=0.6)
-        assert document[0].rect.height == pytest.approx(89 * 72 / 25.4, abs=0.6)
-    assert _page_image_pixels(results[0][1]) == (1051, 1051)  # 89 мм при 300 DPI
-
-
 def test_stored_downsample_warning_is_not_grouped_as_low_resolution():
     """Старые проверки хранят уменьшение как замечание: это не «Низкое разрешение»."""
     from services.issue_groups import normalize_local_message

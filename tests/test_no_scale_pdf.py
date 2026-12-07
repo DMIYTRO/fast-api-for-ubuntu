@@ -178,16 +178,11 @@ def test_two_page_worst_case_fits_variable_limit() -> None:
     assert json.loads(value) == config
 
 
-def test_mixed_canvas_and_fill_pages_are_handled() -> None:
-    # В одном файле не бывает (файл либо помечен, либо нет), но функция не ломается.
-    rescue = _plan((188.0, 108.0), dpi=150.0, no_scale=False)  # единственное масштабирование
-    assert rescue.method == METHOD_SHRINK
-    config = build_resize_quickfix({1: rescue, 2: _plan((90.0, 50.0))}, 2.0)
-    names = [fix["quickfix"] for fix in config["quickfixes"]]
-    assert names == ["scale_pages", "set_page_box", "set_page_box"]
-    assert config["quickfixes"][0]["instructions"][0]["page_selector"] == "1"
-    assert config["quickfixes"][1]["instructions"][0]["page_selector"] == "2"
-    assert len(quickfix_variable(config)) <= MAX_VARIABLE_LENGTH
+def test_low_dpi_oversize_is_never_shrunk_with_or_without_marker() -> None:
+    for no_scale in (False, True):
+        plan = _plan((188.0, 108.0), dpi=150.0, no_scale=no_scale)
+        assert plan.method == METHOD_CANVAS and plan.scale == (1.0, 1.0), no_scale
+        assert plan.decision == ResampleDecision.REJECT, no_scale
 
 
 # --- проверка результата callas ----------------------------------------------
