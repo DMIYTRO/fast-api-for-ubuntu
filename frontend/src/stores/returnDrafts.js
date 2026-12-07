@@ -79,3 +79,23 @@ export function defaultReturnComment(order, id) {
   if (draft?.touched) return "";
   return buildReturnComment(preselectedReasons(order));
 }
+
+const NUMBERED_LINE = /^\d+\)\s*/;
+
+/**
+ * Комментарий, который уйдёт в Sborka при массовом возврате: свои причины заказа
+ * (из его карточки) плюс общие причины и общий комментарий диалога возврата.
+ * Если комментарий заказа — одна строка или нумерованный список, общие причины
+ * продолжают ту же нумерацию; свободный многострочный текст остаётся как есть.
+ */
+export function combineReturnComment(orderComment, selected = [], custom = "") {
+  const own = String(orderComment || "").trim();
+  const common = buildReturnComment(selected, custom);
+  if (!own) return common;
+  if (!common) return own;
+  const lines = own.split("\n").map((line) => line.trim()).filter(Boolean);
+  const listLike = lines.length === 1 || lines.every((line) => NUMBERED_LINE.test(line));
+  if (!listLike) return `${own}\n${common}`;
+  const items = lines.map((line) => line.replace(NUMBERED_LINE, ""));
+  return buildReturnComment([...items, ...(selected || [])], custom);
+}

@@ -189,7 +189,7 @@ onBeforeUnmount(() => {
     <div v-else class="loading-page"><span class="spinner"></span> Загружаем рабочий пульт…</div>
   </main>
   <StartCheckPanel ref="checkPanel" :open="checks.drawerOpen" :config="checks.config" :busy="checks.loading" @close="checks.drawerOpen = false" @start="checks.start" />
-  <ActionBar ref="actionBar" :kits="checks.selectedKits" :count="checks.selected.length" :selected-ids="checks.selected" :comments="checks.selectedReturnComments" :can-print="checks.canPrint" :needs-print-confirmation="checks.printNeedsConfirmation" :print-needs-build="checks.printNeedsBuild" :confirm-messages="checks.printConfirmMessages" :block-reason="checks.printBlockReason" :busy="actionBusy" :reasons="checks.config?.return_reasons || []" @clear="checks.clearSelection" @action="act" />
+  <ActionBar ref="actionBar" :kits="checks.selectedKits" :orders="checks.selectedOrders" :count="checks.selected.length" :selected-ids="checks.selected" :comments="checks.selectedReturnComments" :can-print="checks.canPrint" :needs-print-confirmation="checks.printNeedsConfirmation" :print-needs-build="checks.printNeedsBuild" :confirm-messages="checks.printConfirmMessages" :block-reason="checks.printBlockReason" :busy="actionBusy" :reasons="checks.config?.return_reasons || []" @clear="checks.clearSelection" @action="act" />
   <div v-if="checks.conflictPrompt" class="confirm-backdrop">
     <section class="confirm-card">
       <h3>Файл уже существует</h3>
