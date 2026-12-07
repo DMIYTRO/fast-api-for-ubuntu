@@ -148,7 +148,7 @@ describe("kits store", () => {
     const count = await kits.assignKitComment(MAIN, { reasons: ["Низкое разрешение изображений"], custom: "Проверьте фамилии" });
     expect(count).toBe(4);
     expect(api.kitOrders).toHaveBeenCalledWith("run-1", MAIN, { page: 1, page_size: 1, filter: "all" });
-    const expected = "1) Низкое разрешение изображений;\n2) Проверьте фамилии.";
+    const expected = "Низкое разрешение изображений.\nПроверьте фамилии.";
     for (const item of MEMBERS) expect(checks.returnCommentFor(item)).toBe(expected);
     expect(peekReturnDraft(orderIdentity(MEMBERS[3]))).toMatchObject({ selected: ["Низкое разрешение изображений"], custom: "Проверьте фамилии", touched: true });
     expect(kits.assignedCount(MAIN)).toBe(4);

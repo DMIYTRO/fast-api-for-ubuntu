@@ -883,3 +883,38 @@ describe("run kits", () => {
     expect(store.orders).toHaveLength(2);
   });
 });
+
+describe("removing return reasons from the bulk return dialog", () => {
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it("removes one preselected reason of an order whose card was never opened", () => {
+    const checks = useChecksStore();
+    const order = {
+      aggregate_id: "rm-1", order_id: "301", status: "error",
+      return_suggestions: [{ text: "A", preselect: true }, { text: "B", preselect: true }],
+    };
+    checks.orders = [order];
+    expect(checks.returnCommentFor(order)).toBe("A.\nB.");
+    expect(checks.returnLinesFor(order).map((line) => line.source)).toEqual(["A", "B"]);
+    checks.removeReturnLine(order, { source: "A", custom: false });
+    expect(checks.returnCommentFor(order)).toBe("B.");
+    expect(peekReturnDraft(orderIdentity(order)).selected).toEqual(["B"]);
+  });
+
+  it("clears every reason, so the order is returned without its own comment", () => {
+    const checks = useChecksStore();
+    const order = { aggregate_id: "rm-2", order_id: "302", status: "warning" };
+    checks.orders = [order];
+    const draft = returnDraft(orderIdentity(order));
+    draft.selected = ["A"];
+    draft.custom = "свой";
+    draft.touched = true;
+    checks.setReturnComment(order, "A.\nсвой.");
+    expect(checks.returnLinesFor(order).map((line) => [line.source, line.custom])).toEqual([["A", false], ["свой", true]]);
+    checks.removeReturnLine(order, { source: "свой", custom: true });
+    expect(checks.returnCommentFor(order)).toBe("A.");
+    checks.clearReturnLines(order);
+    expect(checks.returnCommentFor(order)).toBe("");
+    expect(checks.returnLinesFor(order)).toEqual([]);
+  });
+});

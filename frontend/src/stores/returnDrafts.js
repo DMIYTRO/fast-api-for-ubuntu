@@ -27,8 +27,8 @@ export const preselectedReasons = (order) => {
 
 /**
  * Строки комментария клиенту в том виде, в котором они уйдут: каждая с исходной
- * причиной (`source`) и признаком своего комментария (`custom`). Одна причина —
- * без номера, несколько — нумерованный список.
+ * причиной (`source`) и признаком своего комментария (`custom`). Каждая причина —
+ * отдельная строка с точкой в конце, без нумерации.
  */
 export function returnCommentLines(selected, custom = "") {
   const customText = String(custom || "").trim();
@@ -36,13 +36,7 @@ export function returnCommentLines(selected, custom = "") {
     ...(selected || []).filter(Boolean).map((source) => ({ source, custom: false })),
     ...(customText ? [{ source: customText, custom: true }] : []),
   ];
-  return parts.map((part, index) => {
-    const body = part.source.replace(/[.;\s]+$/, "");
-    const text = parts.length === 1
-      ? `${body}.`
-      : `${index + 1}) ${body}${index === parts.length - 1 ? "." : ";"}`;
-    return { ...part, text };
-  });
+  return parts.map((part) => ({ ...part, text: `${part.source.replace(/[.;\s]+$/, "")}.` }));
 }
 
 export function buildReturnComment(selected, custom = "") {
@@ -81,21 +75,18 @@ export function defaultReturnComment(order, id) {
 }
 
 const NUMBERED_LINE = /^\d+\)\s*/;
+const reasonKey = (text) => String(text || "").replace(NUMBERED_LINE, "").replace(/[.;\s]+$/, "").trim().toLowerCase();
 
 /**
  * Комментарий, который уйдёт в Sborka при массовом возврате: свои причины заказа
- * (из его карточки) плюс общие причины и общий комментарий диалога возврата.
- * Если комментарий заказа — одна строка или нумерованный список, общие причины
- * продолжают ту же нумерацию; свободный многострочный текст остаётся как есть.
+ * (из его карточки), затем общие причины и общий комментарий диалога возврата —
+ * каждая строкой, без нумерации; общая причина, которая у заказа уже есть, не повторяется.
  */
 export function combineReturnComment(orderComment, selected = [], custom = "") {
-  const own = String(orderComment || "").trim();
-  const common = buildReturnComment(selected, custom);
-  if (!own) return common;
-  if (!common) return own;
-  const lines = own.split("\n").map((line) => line.trim()).filter(Boolean);
-  const listLike = lines.length === 1 || lines.every((line) => NUMBERED_LINE.test(line));
-  if (!listLike) return `${own}\n${common}`;
-  const items = lines.map((line) => line.replace(NUMBERED_LINE, ""));
-  return buildReturnComment([...items, ...(selected || [])], custom);
+  const own = String(orderComment || "").split("\n").map((line) => line.trim()).filter(Boolean)
+    .map((line) => `${line.replace(NUMBERED_LINE, "").replace(/[.;\s]+$/, "")}.`);
+  const seen = new Set(own.map(reasonKey));
+  const common = returnCommentLines((selected || []).filter((item) => !seen.has(reasonKey(item))), custom)
+    .map((line) => line.text);
+  return [...own, ...common].join("\n");
 }
