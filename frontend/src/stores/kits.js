@@ -281,6 +281,7 @@ export const useKitsStore = defineStore("kits", {
       const checks = useChecksStore();
       const main = String(mainId);
       const runId = this.runId;
+      const epoch = checks.selectionEpoch;
       if (!select) {
         const members = await this.ensureMembers(main);
         if (runId !== this.runId) return 0;
@@ -290,7 +291,8 @@ export const useKitsStore = defineStore("kits", {
         return ids.size;
       }
       const orders = await this.loadAllMembers(main);
-      if (runId !== this.runId) return 0;
+      // Пока комплект подгружался, оператор мог переключить вкладку — выбор уже сброшен.
+      if (runId !== this.runId || epoch !== checks.selectionEpoch) return 0;
       const chosen = [];
       for (const order of orders) {
         const id = orderIdentity(order);

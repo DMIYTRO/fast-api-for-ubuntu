@@ -99,7 +99,7 @@ export const rejectGroups = (orders) => {
 export const useChecksStore = defineStore("checks", {
   state: () => ({
     runs: [], activeRun: null, fileProgress: createRunFileProgress(), orders: [], config: null, loading: false, error: "",
-    connection: "closed", selected: [], selectedOrderSnapshots: {}, filter: localStorage.getItem("im-filter") || "passed",
+    connection: "closed", selected: [], selectedOrderSnapshots: {}, selectionEpoch: 0, filter: localStorage.getItem("im-filter") || "passed",
     search: "", page: 1, pageSize: 10, pageInfo: { total: 0, total_pages: 1, counts: {} },
     runSelectionSequence: 0, runResyncSequence: 0,
     runKits: {}, runKitsLoadedAt: {},
@@ -174,6 +174,11 @@ export const useChecksStore = defineStore("checks", {
   },
   actions: {
     setFilter(value) {
+      // Выбор действует только в пределах вкладки: иначе на другой остаются лишние или неполные отметки.
+      if (value !== this.filter) {
+        this.clearSelection();
+        this.selectionEpoch += 1;
+      }
       this.filter = value; this.page = 1; localStorage.setItem("im-filter", value);
       return this.loadOrders(1);
     },
