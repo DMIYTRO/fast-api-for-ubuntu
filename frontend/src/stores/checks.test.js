@@ -567,6 +567,18 @@ describe("checks store", () => {
     expect(store.selected).toEqual([]);
   });
 
+  it("clears the selection when the status tab changes, but not on the same tab", () => {
+    const store = useChecksStore();
+    store.filter = "all";
+    const order = { order_id: "100", aggregate_id: "a:100", status: "passed" };
+    store.toggle(order);
+    store.setFilter("all");
+    expect(store.selected).toHaveLength(1);
+    store.setFilter("error");
+    expect(store.selected).toEqual([]);
+    expect(store.selectedOrderSnapshots).toEqual({});
+  });
+
   it("sends each selected order its own return reasons", async () => {
     const store = useChecksStore();
     store.activeRun = { id: "run-1", progress: 73 };
