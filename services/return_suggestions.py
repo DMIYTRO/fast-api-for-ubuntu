@@ -485,13 +485,19 @@ _APPROX_SIZE_RE = re.compile(r"размер ≈(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) �
 def _received_size_note(dto: Mapping[str, Any]) -> str:
     """«Ви завантажили макет розміром 101х101 мм» по ошибкам размера (пусто, если размер неизвестен)."""
     sizes: list[str] = []
-    for message, _item in _local_errors(dto):
+    for message, item in _local_errors(dto):
         if _local_signal(message, dto) != SIZE_MISMATCH:
             continue
         match = _SIZE_TEXT_RE.search(message) or _APPROX_SIZE_RE.search(message)
-        if match is None:
-            continue
-        text = f"{float(match.group(1)):g}х{float(match.group(2)):g}"
+        if match is not None:
+            width, height = float(match.group(1)), float(match.group(2))
+        else:
+            # «пользователь отказался от коррекции…»: размера в тексте нет, он — в данных файла.
+            pair = _size_pair([item.get("actual_width_mm"), item.get("actual_height_mm")]) if item else None
+            if pair is None:
+                continue
+            width, height = pair
+        text = f"{round(width, 1):g}х{round(height, 1):g}"
         if text not in sizes:
             sizes.append(text)
     if not sizes:
@@ -527,14 +533,14 @@ def suggest_return_reasons(
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
 
-    received_note = _received_size_note(order_dto) if SIZE_MISMATCH in hits.items else ""
+    received_note = _received_size_note(order_dto) if size_problem else ""
 
     def emit(reason: Mapping[str, Any], signal: str, confidence: str, evidence: str) -> bool:
         text = str(reason.get("text") or "")
         if not text or text in seen:
             return False
         seen.add(text)
-        if signal == SIZE_MISMATCH and received_note:
+        if received_note and (signal in {SIZE_MISMATCH, SIZE_EXACT_CATALOGUE} or signal in SPECIFIC_SIZE_SIGNALS):
             text = f"{text.rstrip('.; ')}. {received_note}"
         result.append({
             "text": text,

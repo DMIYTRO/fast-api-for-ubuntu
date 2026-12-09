@@ -211,7 +211,7 @@ SIZE_ERROR = (
 def test_size_with_expected_catalogue_size_picks_exact_item(reasons):
     items = suggest_return_reasons(order_dto(file_errors=[SIZE_ERROR]), reasons)
     assert signals(items) == ["size_exact_catalogue"]
-    assert items[0]["text"] == "Розмір макета з урахуванням доливок повинен бути 94х54мм"
+    assert items[0]["text"] == "Розмір макета з урахуванням доливок повинен бути 94х54мм. Ви завантажили макет розміром 69х79 мм"
     assert items[0]["preselect"] is True
     assert "ожидается 54x94 мм" in items[0]["evidence"]
 
@@ -676,3 +676,22 @@ def test_size_mismatch_comment_names_received_size(reasons):
     size = {item["signal"]: item for item in items}["size_mismatch"]
     assert size["text"].startswith("Розмір макета не збігається з оформленим")
     assert size["text"].endswith(". Ви завантажили макет розміром 101х101 мм")
+
+
+def test_size_note_uses_file_size_when_message_has_none(reasons):
+    dto = order_dto(
+        file_errors=["пользователь отказался от предложенной коррекции размера"], expected=(100.0, 60.0)
+    )
+    dto["files"][0].update(actual_width_mm=99.822, actual_height_mm=149.9447)
+    items = suggest_return_reasons(dto, reasons)
+    size = {item["signal"]: item for item in items}["size_mismatch"]
+    assert size["text"].endswith(". Ви завантажили макет розміром 99.8х149.9 мм")
+
+
+def test_size_note_added_to_exact_catalogue_reason(reasons):
+    dto = order_dto(
+        file_errors=["пользователь отказался от предложенной коррекции размера"], expected=(54.0, 94.0)
+    )
+    dto["files"][0].update(actual_width_mm=50.0, actual_height_mm=90.0)
+    item = {i["signal"]: i for i in suggest_return_reasons(dto, reasons)}["size_exact_catalogue"]
+    assert item["text"].endswith(". Ви завантажили макет розміром 50х90 мм")
