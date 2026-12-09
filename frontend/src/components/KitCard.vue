@@ -5,6 +5,7 @@ import { useChecksStore } from "../stores/checks.js";
 import { orderIdentity } from "../stores/orderIdentity.js";
 import RunOrderCard from "./RunOrderCard.vue";
 import KitComment from "./KitComment.vue";
+import SourceTypeIcons from "./SourceTypeIcons.vue";
 import KitPreviewGallery from "./KitPreviewGallery.vue";
 import { fullPreviewUrl, previewSides } from "./previewSides.js";
 import { actionResultView } from "./actionResult.js";
@@ -212,7 +213,7 @@ function togglePageSelection() {
                 <span v-else class="kit-thumb" :class="{ missing: thumb.missing }"><span v-if="thumb.missing">нет {{ thumb.side }}</span></span>
               </template>
             </span>
-            <span class="kit-who"><b>№{{ item.order_id }}</b><em v-if="isMain(item)" class="kit-main-tag">главный</em><small>{{ orderLabel(item) }}</small></span>
+            <span class="kit-who"><span class="kit-who-line"><b>№{{ item.order_id }}</b><SourceTypeIcons :files="item.files || item.file_results || []" /><em v-if="isMain(item)" class="kit-main-tag">главный</em></span><small>{{ orderLabel(item) }}</small></span>
             <span class="kit-issue" :class="`issue-${mainIssue(item).severity}`">{{ mainIssue(item).text }}<span v-if="mainIssue(item).more" class="kit-more">+{{ mainIssue(item).more }}</span><small v-if="failedResult(item)" class="kit-row-result" :title="failedResult(item).text">{{ failedResult(item).text }}</small></span>
           </div>
           <div v-if="openOrder && view.expandedId === idOf(item)" class="kit-full" tabindex="-1">
@@ -290,6 +291,8 @@ button.kit-thumb:focus-visible{outline:2px solid var(--brand);outline-offset:2px
 .kit-thumb img{display:block;width:var(--kit-thumb);height:var(--kit-thumb);max-width:100%;max-height:100%;object-fit:contain}
 .kit-thumb.missing{border:1px dashed var(--red);background:var(--surface);color:var(--red-ink);font-size:9px;font-weight:700;text-align:center;line-height:1.05}
 .kit-who{min-width:0}.kit-who b{font-weight:750}
+.kit-who-line{display:flex;align-items:center;gap:4px}
+.kit-who-line :deep(.source-type-icon){width:18px;height:22px}
 .kit-who small{display:block;overflow:hidden;color:var(--muted);font-size:11px;text-overflow:ellipsis;white-space:nowrap}
 .kit-main-tag{margin-left:5px;padding:0 6px;border-radius:99px;background:var(--violet-bg);color:var(--violet-ink);font-size:10px;font-style:normal;font-weight:750}
 .kit-issue{min-width:0;overflow:hidden;text-overflow:ellipsis}

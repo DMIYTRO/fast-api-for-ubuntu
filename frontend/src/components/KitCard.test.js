@@ -131,6 +131,19 @@ describe("KitCard", () => {
     expect(host.querySelector(".kit-full")).toBeNull();
   });
 
+  it("shows the source file type icon in every table row, in the order cell", async () => {
+    await mount();
+    button("Показать заказы").click();
+    await settle();
+    const rows = host.querySelectorAll(".kit-row:not(.kit-row-head)");
+    expect(rows).toHaveLength(3);
+    for (const row of rows) {
+      const icon = row.querySelector(".kit-who .source-type-icon");
+      expect(icon?.getAttribute("data-testid")).toBe("source-type-pdf");
+      expect(icon.getAttribute("title")).toContain("Исходник PDF");
+    }
+  });
+
   it("opens the selected PDF page and browses the entire kit across pages and filters", async () => {
     await mount();
     const orders = Array.from({ length: 101 }, (_, index) => dto(26234881 + index));
