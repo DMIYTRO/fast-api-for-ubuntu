@@ -479,6 +479,26 @@ def _marker_signals(dto: Mapping[str, Any]) -> list[str]:
 # --------------------------------------------------------------------------- API
 
 
+_APPROX_SIZE_RE = re.compile(r"размер ≈(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) мм", re.IGNORECASE)
+
+
+def _received_size_note(dto: Mapping[str, Any]) -> str:
+    """«Ви завантажили макет розміром 101х101 мм» по ошибкам размера (пусто, если размер неизвестен)."""
+    sizes: list[str] = []
+    for message, _item in _local_errors(dto):
+        if _local_signal(message, dto) != SIZE_MISMATCH:
+            continue
+        match = _SIZE_TEXT_RE.search(message) or _APPROX_SIZE_RE.search(message)
+        if match is None:
+            continue
+        text = f"{float(match.group(1)):g}х{float(match.group(2)):g}"
+        if text not in sizes:
+            sizes.append(text)
+    if not sizes:
+        return ""
+    return "Ви завантажили макет розміром " + ", ".join(sizes) + " мм"
+
+
 def suggest_return_reasons(
     order_dto: Mapping[str, Any], reasons: Sequence[Mapping[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -507,11 +527,15 @@ def suggest_return_reasons(
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
 
+    received_note = _received_size_note(order_dto) if SIZE_MISMATCH in hits.items else ""
+
     def emit(reason: Mapping[str, Any], signal: str, confidence: str, evidence: str) -> bool:
         text = str(reason.get("text") or "")
         if not text or text in seen:
             return False
         seen.add(text)
+        if signal == SIZE_MISMATCH and received_note:
+            text = f"{text.rstrip('.; ')}. {received_note}"
         result.append({
             "text": text,
             "category": str(reason.get("category") or ""),

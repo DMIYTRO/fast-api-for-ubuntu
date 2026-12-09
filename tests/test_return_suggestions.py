@@ -668,3 +668,11 @@ def test_api_order_payload_contains_return_suggestions():
             "missing_face"
         ]
         assert re.search("Лице", stored["return_suggestions"][0]["text"])
+
+
+def test_size_mismatch_comment_names_received_size(reasons):
+    message = "размер 101.0x101.0 мм; ожидается 100.0x60.0 мм: обрезка больше допустимого"
+    items = suggest_return_reasons(order_dto(file_errors=[message], expected=(100.0, 60.0)), reasons)
+    size = {item["signal"]: item for item in items}["size_mismatch"]
+    assert size["text"].startswith("Розмір макета не збігається з оформленим")
+    assert size["text"].endswith(". Ви завантажили макет розміром 101х101 мм")
