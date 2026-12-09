@@ -17,6 +17,17 @@ LOG_FILENAME = "image-magic.log"
 FAULT_LOG_FILENAME = "image-magic-fault.log"
 _fault_stream = None
 
+# Loggers named by ``__name__`` outside the ``image_magic`` hierarchy. Their
+# records used to reach only journald (WARNING+, via the root handler Alembic
+# installs), so retry/serial-mode messages were invisible in image-magic.log.
+# They keep propagating (journald is unchanged) and also get the file handler.
+# ``services.callas`` stays at WARNING: its INFO is one line per callas job.
+EXTERNAL_LOGGERS: dict[str, int] = {
+    "services.pitstop": logging.INFO,
+    "services.callas": logging.WARNING,
+    "services.callas_fix": logging.INFO,
+}
+
 
 def configure_logging(settings: Settings) -> Path:
     """Configure one process-wide application journal and native crash trace."""
@@ -51,7 +62,13 @@ def configure_logging(settings: Settings) -> Path:
             datefmt="%Y-%m-%d %H:%M:%S%z",
         )
     )
+    handler._image_magic_journal = True  # type: ignore[attr-defined]
     logger.addHandler(handler)
+    for name, floor in EXTERNAL_LOGGERS.items():
+        external = logging.getLogger(name)
+        _remove_own_handlers(external)
+        external.setLevel(max(floor, _log_level(settings.log_level)))
+        external.addHandler(handler)
 
     _install_exception_hooks(logger)
     _configure_fault_handler(log_dir / FAULT_LOG_FILENAME)
@@ -65,6 +82,13 @@ def configure_logging(settings: Settings) -> Path:
     return log_path
 
 
+def _remove_own_handlers(external: logging.Logger) -> None:
+    """Снять с внешнего логгера только наш файловый handler; чужие не трогаем."""
+    for old in list(external.handlers):
+        if getattr(old, "_image_magic_journal", False):
+            external.removeHandler(old)
+
+
 def shutdown_logging() -> None:
     """Close diagnostic files; primarily useful for isolated app/test lifecycles."""
     global _fault_stream
@@ -72,6 +96,10 @@ def shutdown_logging() -> None:
     for handler in list(logger.handlers):
         logger.removeHandler(handler)
         handler.close()
+    for name in EXTERNAL_LOGGERS:
+        external = logging.getLogger(name)
+        _remove_own_handlers(external)
+        external.setLevel(logging.NOTSET)
     if _fault_stream is not None:
         try:
             faulthandler.disable()

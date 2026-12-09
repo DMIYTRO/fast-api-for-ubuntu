@@ -102,6 +102,8 @@ class AutoFetchService:
         self._pending_files: int | None = None
         self._error: str | None = None
         self._last_cycle: dict[str, Any] | None = None
+        # (state, blocker) последней записанной в журнал строки ``auto_fetch.state``
+        self._logged_state: tuple[str, str | None] = ("off", None)
 
     # ------------------------------------------------------------------ control
 
@@ -136,6 +138,7 @@ class AutoFetchService:
                 self._last_started = None
                 logger.info("auto_fetch.enabled interval=%ss", self.interval_seconds)
             self._tick_locked()
+            self._log_state_locked()
             return self._snapshot_locked()
 
     def disable(self) -> dict[str, Any]:
@@ -145,6 +148,7 @@ class AutoFetchService:
                 logger.info("auto_fetch.disabled phase=%s", self._phase)
             self._enabled = False
             self._blocker = None
+            self._log_state_locked()
             return self._snapshot_locked()
 
     def set_interval(self, seconds: float) -> dict[str, Any]:
@@ -196,6 +200,26 @@ class AutoFetchService:
         """Один шаг таймера (поток вызывает его каждые ``tick_seconds``; тесты — вручную)."""
         with self._lock:
             self._tick_locked()
+            self._log_state_locked()
+
+    def _log_state_locked(self) -> None:
+        """Одна строка в журнал при смене состояния или причины паузы (не на каждый опрос)."""
+        snapshot = self._snapshot_locked()
+        key = (snapshot["state"], snapshot["blocker"])
+        if key == self._logged_state:
+            return
+        old_state, old_blocker = self._logged_state
+        self._logged_state = key
+        due = snapshot["next_due_in"]
+        logger.info(
+            "auto_fetch.state %s -> %s blocker=%s (was %s) pending_files=%s next_due_in=%s",
+            old_state,
+            snapshot["state"],
+            snapshot["blocker"] or "-",
+            old_blocker or "-",
+            snapshot["pending_files"],
+            "-" if due is None else f"{due:.0f}s",
+        )
 
     # -------------------------------------------------------------------- loop
 

@@ -414,3 +414,56 @@ def test_interval_survives_restart(tmp_path):
     assert make().interval_seconds == 420
     state.write_text("garbage")
     assert make().interval_seconds == INTERVAL
+
+
+def _state_lines(caplog) -> list[str]:
+    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("auto_fetch.state")]
+
+
+def test_state_changes_are_logged_once_and_polls_stay_silent(env, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger="image_magic.auto_fetch")
+    # другие тесты отключают propagate у image_magic: подписываемся напрямую
+    target = logging.getLogger("image_magic.auto_fetch")
+    target.addHandler(caplog.handler)
+    propagate = target.propagate
+    target.propagate = False  # иначе caplog.handler (и на корне) записал бы строку дважды
+    try:
+        _state_scenario(env, caplog)
+    finally:
+        target.removeHandler(caplog.handler)
+        target.propagate = propagate
+
+
+def _state_scenario(env, caplog):
+    service, fetch, world, clock = env
+    service.enable(OPTIONS)
+    fetch.finish(moved=2)
+    service.tick()  # check_started -> unsettled run
+    clock.advance(INTERVAL + 1)
+    service.tick()  # blocked: run
+    service.tick()
+    service.tick()
+    for _ in range(20):  # опрос GET /api/order-fetch/auto
+        service.snapshot()
+
+    lines = _state_lines(caplog)
+    assert lines[0].startswith("auto_fetch.state off -> fetching blocker=-")
+    assert any("-> blocked blocker=run (was -)" in line for line in lines)
+    assert sum("-> blocked blocker=run" in line for line in lines) == 1
+    before = len(lines)
+
+    world.unsettled = False
+    world.files = 3
+    service.tick()  # blocker run -> files
+    lines = _state_lines(caplog)
+    assert len(lines) == before + 1
+    assert "blocked -> blocked blocker=files (was run) pending_files=3" in lines[-1]
+
+    service.snapshot()
+    service.tick()
+    assert len(_state_lines(caplog)) == before + 1
+
+    service.disable()
+    assert "-> off blocker=-" in _state_lines(caplog)[-1]
