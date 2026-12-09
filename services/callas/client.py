@@ -35,6 +35,8 @@ from typing import Any, Callable, Mapping, Sequence
 
 import httpx
 
+from core import stage_timing
+
 from services.callas.ink_coverage import (
     INK_COVERAGE_BOXES,
     InkCoverageResult,
@@ -749,8 +751,13 @@ class CallasClient:
 
         def __enter__(self) -> None:
             owner, ctx = self._owner, self._ctx
-            while not owner._slots.acquire(timeout=0.05):
-                owner._check(ctx)
+            wait_started = time.monotonic()
+            try:
+                while not owner._slots.acquire(timeout=0.05):
+                    owner._check(ctx)
+            finally:
+                # Замер этапов заказа: ожидание слота callas (только измерение).
+                stage_timing.record("callas_slot_wait", time.monotonic() - wait_started)
             self._held = True
             try:
                 owner._check(ctx)

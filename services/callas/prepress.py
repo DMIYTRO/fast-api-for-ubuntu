@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from core import stage_timing
 from services.callas.analysis import run_analysis
 from services.callas.black_solid import DEFAULT_MIN_SOLID_SIZE_MM, detect_black_solid
 from services.callas.prepress_reports import fonts_report, high_ppi_report, overprint_report
@@ -211,10 +212,19 @@ class PrepressAnalyzer:
         previous = previous or {}
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="prepress") as pool:
             futures: dict[str, Any] = {}
+
+            def timed(name: str, fn: Any) -> Any:
+                # Замер этапа в потоке пула; замер заказа переносится propagate().
+                def run(*args: Any) -> Any:
+                    with stage_timing.stage(f"prepress_{name}"):
+                        return fn(*args)
+
+                return stage_timing.propagate(run)
+
             if self.general_checks:
-                futures["fonts"] = pool.submit(self.check_fonts, pdf, label, previous.get("fonts"))
-                futures["high_ppi"] = pool.submit(self.check_high_ppi, pdf, label)
-                futures["black_solid"] = pool.submit(self.check_black_solid, pdf, label)
+                futures["fonts"] = pool.submit(timed("fonts", self.check_fonts), pdf, label, previous.get("fonts"))
+                futures["high_ppi"] = pool.submit(timed("high_ppi", self.check_high_ppi), pdf, label)
+                futures["black_solid"] = pool.submit(timed("black_solid", self.check_black_solid), pdf, label)
             if self.overprint_profile is not None:
-                futures["overprint"] = pool.submit(self.check_overprint, pdf, label)
+                futures["overprint"] = pool.submit(timed("overprint", self.check_overprint), pdf, label)
             return {name: future.result() for name, future in futures.items()}

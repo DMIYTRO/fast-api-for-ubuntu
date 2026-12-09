@@ -13,6 +13,8 @@ from pathlib import Path, PureWindowsPath
 from typing import Callable
 from uuid import uuid4
 
+from core import stage_timing
+
 from .catalog import PitStopProfile, PitStopProfileCatalog
 from .concurrency import (
     DEGRADE_COOLDOWN_SECONDS_DEFAULT,
@@ -158,6 +160,10 @@ class PitStopService:
 
     def check_pdf(self, input_pdf: Path, *, profile_id: str) -> PitStopCheckResult:
         """Run a profile without an output argument and parse JSON/XML artifacts."""
+        with stage_timing.stage("pitstop_total"):
+            return self._check_pdf_impl(input_pdf, profile_id=profile_id)
+
+    def _check_pdf_impl(self, input_pdf: Path, *, profile_id: str) -> PitStopCheckResult:
         input_pdf = input_pdf.expanduser().resolve(strict=False)
         if not input_pdf.is_file() or input_pdf.suffix.lower() != ".pdf":
             raise ValueError(f"PDF для проверки не найден: {input_pdf}")
@@ -183,7 +189,8 @@ class PitStopService:
                 reason,
             )
             if self._settings.retry_pause_seconds > 0:
-                self._sleep(self._settings.retry_pause_seconds * (number - 1))
+                with stage_timing.stage("pitstop_retry_pause"):
+                    self._sleep(self._settings.retry_pause_seconds * (number - 1))
             _flush_to_share(input_pdf)
             attempt = self._attempt(input_pdf, profile, exclusive=True)
             if attempt.kind is None:
@@ -250,12 +257,13 @@ class PitStopService:
                 report_xml=windows_xml,
             )
             gate_slot = self._gate.exclusive() if exclusive else self._gate.shared()
-            with gate_slot as ticket:
+            with stage_timing.timed_enter("pitstop_gate_wait", gate_slot) as ticket:
                 try:
-                    execution = self._transport.execute(
-                        remote_command,
-                        timeout_seconds=self._settings.command_timeout_seconds,
-                    )
+                    with stage_timing.stage("pitstop_check"):
+                        execution = self._transport.execute(
+                            remote_command,
+                            timeout_seconds=self._settings.command_timeout_seconds,
+                        )
                 finally:
                     overlapped = ticket.overlapped
             if execution.returncode != 0:

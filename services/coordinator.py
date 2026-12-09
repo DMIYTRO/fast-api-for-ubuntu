@@ -26,6 +26,7 @@ from .batch_adapter import (
     completed_order_status as _completed_order_status,
 )
 from .callas_source_fix import ORDER_CHANGED_MESSAGE, mark_applied
+from core import stage_timing
 from .customer_preview import public_customer_preview
 from .domain import OrderStatus, RunStatus, validate_operator_transition
 from .dto import order_check_to_dto
@@ -157,6 +158,7 @@ class _RunContext:
         self.timed_out_keys: set[str] = set()
         self.finished_keys: set[str] = set()
         self.last_checkpoint = time.monotonic()
+        self.lock_stats = stage_timing.RunLockStats()
 
     def add_order(self, order: OrderCheck) -> str:
         key = order.order_id
@@ -1444,10 +1446,17 @@ class RunCoordinator:
         # в карточки до завершения запуска (позже завершённый запуск не меняется).
         wait_previews = getattr(context.adapter, "wait_customer_previews", None)
         if callable(wait_previews):
+            wait_started = time.monotonic()
             try:
                 wait_previews(CUSTOMER_PREVIEW_FINAL_WAIT_SECONDS)
             except Exception:  # noqa: BLE001 — схема не должна ломать запуск
                 logger.exception("order.customer_preview_wait_failed run_id=%s", run_id)
+            logger.info(
+                "run.customer_preview_wait run_id=%s seconds=%.3f limit=%.1f",
+                run_id,
+                time.monotonic() - wait_started,
+                CUSTOMER_PREVIEW_FINAL_WAIT_SECONDS,
+            )
 
         with self._lock:
             run["total_orders"] = inspected
@@ -1748,6 +1757,13 @@ class RunCoordinator:
     def _process_one(
         self, run_id: str, order: OrderCheck, context: _RunContext | None = None
     ) -> None:
+        # Замер этапов заказа: одна строка order.stage_timing после обработки и записи.
+        with stage_timing.order_timing(run_id, order.order_id):
+            self._process_one_body(run_id, order, context)
+
+    def _process_one_body(
+        self, run_id: str, order: OrderCheck, context: _RunContext | None = None
+    ) -> None:
         context = context or self._contexts.get(run_id)
         if context is None:
             return
@@ -1764,7 +1780,7 @@ class RunCoordinator:
                 preview_paths=[],
                 errors=[f"Сбой обработки заказа: {str(exc).strip() or type(exc).__name__}"],
             )
-        with self._lock:
+        with stage_timing.timed_lock(self._lock, context.lock_stats, "process_one"):
             key = context.key_for(order)
             if self._contexts.get(run_id) is not context or key in context.timed_out_keys:
                 # The order was finalized as timed out (or the run ended):
@@ -1865,6 +1881,16 @@ class RunCoordinator:
                 )
             self._changed.notify_all()
 
+    def _log_lock_timing(self, run: dict[str, Any]) -> None:
+        """Строка run.lock_timing: ожидание/удержание замка координатора за прогон."""
+        try:
+            context = self._contexts.get(run["id"])
+            stats = getattr(context, "lock_stats", None)
+            if stats is not None:
+                stats.emit(run["id"])
+        except Exception:  # noqa: BLE001 — замер не должен ломать завершение прогона
+            pass
+
     def _settle_run_locked(self, run: dict[str, Any]) -> None:
         self._update_counts(run)
         if run["cancel_requested"]:
@@ -1877,6 +1903,7 @@ class RunCoordinator:
             run["stage_label"] = "Ожидает решения оператора"
             run["progress"] = self._progress(run)
             self._save_run_locked(run, include_orders=False)
+            self._log_lock_timing(run)
             if self._active_run_id == run["id"]:
                 self._active_run_id = None
                 self._schedule_next_locked()
@@ -1889,6 +1916,7 @@ class RunCoordinator:
             self._save_and_emit_locked(
                 run, "run.completed", self._summary(run), include_orders=False
             )
+            self._log_lock_timing(run)
             self._release_active_locked(run["id"])
         elif self._active_run_id == run["id"]:
             # Заказы, подтверждённые, пока шёл предыдущий, ждут в _pending_resumes:
@@ -2059,9 +2087,13 @@ class RunCoordinator:
             envelope = ENVELOPE_FULL
         else:
             envelope = ENVELOPE_DEFER
-        event = self.repository.save_order_with_event(
-            run, key, event_type, data, envelope=envelope
-        )
+        with stage_timing.stage("save_order_locked"):
+            save_started = time.monotonic()
+            event = self.repository.save_order_with_event(
+                run, key, event_type, data, envelope=envelope
+            )
+            if context is not None:
+                context.lock_stats.add("save_order_hold", time.monotonic() - save_started)
         if context is not None:
             if envelope == ENVELOPE_FULL:
                 context.last_checkpoint = time.monotonic()

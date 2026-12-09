@@ -11,6 +11,7 @@ import threading
 import time
 from typing import Any, Callable, Mapping, Sequence
 
+from core import stage_timing
 from config.check_policies import POLICY_FULL
 from config.profiles import get_profile
 from processing.batch_processor import BatchProcessor
@@ -155,6 +156,10 @@ class BatchProcessorAdapter:
         customer_preview_fetcher: CustomerPreviewFetcher | None = None,
     ) -> None:
         self.options = options
+        # Замер этапов (services/stage_timing.py): осмотр идёт вне потока заказа.
+        self._timing_lock = threading.Lock()
+        self._inspection_seconds: dict[str, float] = {}
+        self._orderinfo_wait_acc = 0.0
         # Политика проверки заказов (services/check_policy.py). По умолчанию — полная,
         # как раньше (CLI, тесты); control_panel передаёт значения из настроек.
         self.policy_settings = PolicySettings(
@@ -249,13 +254,32 @@ class BatchProcessorAdapter:
         self._order_info_by_id = None
         self._kits_by_id = {}
         self._order_info_failed = False
-        for order in self.processor.iter_inspect_orders():
+        inspected = self.processor.iter_inspect_orders()
+        while True:
+            # Время осмотра заказа = время ожидания следующего заказа от процессора
+            # (без ожидания ответа orderinfo, оно пишется отдельно).
+            self._orderinfo_wait_acc = 0.0
+            started = time.monotonic()
+            try:
+                order = next(inspected)
+            except StopIteration:
+                break
+            self._note_inspection(order, started)
             if self._order_info_future is None:
                 # Processor did not report the order ids up front.
                 self._start_order_info_fetch([order.order_id])
             self._assign_check_policy(order)
             self._apply_postpress(order, wait=False)
             yield order
+
+    def _note_inspection(self, order: OrderCheck, started: float) -> None:
+        """Запомнить время осмотра заказа: оно войдёт в его строку order.stage_timing."""
+        try:
+            seconds = max(0.0, time.monotonic() - started - self._orderinfo_wait_acc)
+            with self._timing_lock:
+                self._inspection_seconds[order.aggregate_id] = seconds
+        except Exception:  # noqa: BLE001 — замер не должен ломать осмотр
+            pass
 
     def _assign_check_policy(self, order: OrderCheck) -> dict[str, str]:
         """Политика проверки заказа — по папкам его файлов и опции запуска (один раз)."""
@@ -436,19 +460,34 @@ class BatchProcessorAdapter:
         future = self._order_info_future
         if future is None or self._order_info_failed:
             return {}
+        wait_started = time.monotonic()
         try:
             records = future.result(
                 timeout=max(0.0, self._order_info_deadline - time.monotonic())
             )
         except Exception as exc:  # noqa: BLE001
+            self._log_orderinfo_wait("cancelled_check", wait_started, "failed")
             logger.warning(
                 "sborka.cancelled_check_skipped error=%s", exc or type(exc).__name__
             )
             return {}
+        self._log_orderinfo_wait("cancelled_check", wait_started, "ok")
         found = cancelled_orders(self._order_info_index(records), order_ids)
         if found:
             logger.info("sborka.cancelled_orders ids=%s", ",".join(sorted(found)))
         return found
+
+    def _log_orderinfo_wait(self, where: str, started: float, outcome: str) -> None:
+        """Сколько ждали ответ orderinfo (в осмотре — вычитается из времени осмотра)."""
+        try:
+            waited = time.monotonic() - started
+            self._orderinfo_wait_acc += waited
+            logger.info(
+                "sborka.orderinfo_wait where=%s seconds=%.3f outcome=%s",
+                where, waited, outcome,
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def _apply_postpress(self, order: OrderCheck, *, wait: bool) -> None:
         """Apply Sborka metadata to *order*; failures are logged, never raised."""
@@ -457,10 +496,15 @@ class BatchProcessorAdapter:
             return
         if not wait and not future.done():
             return
+        wait_started = time.monotonic()
         try:
-            records = future.result(
-                timeout=max(0.0, self._order_info_deadline - time.monotonic())
-            )
+            try:
+                records = future.result(
+                    timeout=max(0.0, self._order_info_deadline - time.monotonic())
+                )
+            finally:
+                if wait:
+                    stage_timing.record("orderinfo_wait", time.monotonic() - wait_started)
             record = self._order_info_index(records).get(order.order_id)
             with self._order_info_lock:
                 kit = self._kits_by_id.get(order.order_id)
@@ -681,6 +725,19 @@ class BatchProcessorAdapter:
         )
 
     def process_order(self, order: OrderCheck) -> OrderArtifacts:
+        # Под координатором замер уже открыт (строку выводит он, с ожиданием замка);
+        # без него (CLI, тесты) заказ замеряется и логируется здесь.
+        with stage_timing.order_timing(None, order.order_id):
+            try:
+                with self._timing_lock:
+                    inspected = self._inspection_seconds.pop(order.aggregate_id, None)
+                if inspected is not None:
+                    stage_timing.record("inspection", inspected)
+            except Exception:  # noqa: BLE001
+                pass
+            return self._process_order_timed(order)
+
+    def _process_order_timed(self, order: OrderCheck) -> OrderArtifacts:
         if order.sborka_cancelled is not None:
             # Отменён в Sborka: ни PDF, ни PitStop, ни превью — только удаление исходников.
             delete_cancelled_order(order)
@@ -696,7 +753,8 @@ class BatchProcessorAdapter:
             self._route_production_pdf(order, result)
             return result
         result = self._process_order_unrouted(order)
-        self._route_production_pdf(order, result)
+        with stage_timing.stage("route_pdf"):
+            self._route_production_pdf(order, result)
         return result
 
     def _route_production_pdf(self, order: OrderCheck, result: OrderArtifacts) -> None:
@@ -743,7 +801,8 @@ class BatchProcessorAdapter:
             )
             return
         try:
-            pdf_path, note = builder(order, self.pdf_dir / FAILED_FOLDER)
+            with stage_timing.stage("build_diagnostic_pdf"):
+                pdf_path, note = builder(order, self.pdf_dir / FAILED_FOLDER)
         except Exception as exc:
             logger.exception("order.diagnostic_pdf_failed order_id=%s", order.order_id)
             result.pitstop_skipped_reason = (
@@ -800,6 +859,10 @@ class BatchProcessorAdapter:
             if source_previews_created or not self.options.generate_previews:
                 return
             source_previews_created = True
+            with stage_timing.stage("previews_source"):
+                _create_source_previews_body()
+
+        def _create_source_previews_body() -> None:
             fold_overlays = self._fold_overlays_for_files(order, order.fold_override)
             if fold_overlays:
                 preview_results = self.processor.generate_previews_for_files(
@@ -846,7 +909,8 @@ class BatchProcessorAdapter:
                 create_source_previews()
                 return result
 
-            pdf_results = self.processor.create_pdfs([order])
+            with stage_timing.stage("build_pdf"):
+                pdf_results = self.processor.create_pdfs([order])
             if not pdf_results:
                 result.errors.append("BatchProcessor не вернул результат создания PDF")
                 create_source_previews()
@@ -909,9 +973,10 @@ class BatchProcessorAdapter:
                     }
                     if overlay := self._fold_overlay_for_pdf(order, order.fold_override):
                         preview_options["fold_overlays_by_pdf"] = {pdf_path: overlay}
-                    preview_results = self.processor.generate_previews_for_all(
-                        [pdf_path], production_dir, **preview_options
-                    )
+                    with stage_timing.stage("previews"):
+                        preview_results = self.processor.generate_previews_for_all(
+                            [pdf_path], production_dir, **preview_options
+                        )
                     if preview_results:
                         _, previews, preview_error = preview_results[0]
                         if previews:
@@ -1080,7 +1145,8 @@ class BatchProcessorAdapter:
 
     def _check_ink_coverage(self, order: OrderCheck, pdf_path: Path) -> dict[str, Any]:
         try:
-            dto = self.ink_coverage_checker(pdf_path, self.options.direction)
+            with stage_timing.stage("ink_coverage"):
+                dto = self.ink_coverage_checker(pdf_path, self.options.direction)
         except Exception as exc:  # noqa: BLE001 - сбой проверки не должен ронять заказ
             logger.warning(
                 "order.ink_coverage_failed order_id=%s error=%s", order.order_id, exc

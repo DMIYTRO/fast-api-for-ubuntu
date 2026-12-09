@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Callable, Collection, Mapping, Optional, Seque
 if TYPE_CHECKING:  # services.__init__ imports this module; avoid a cycle
     from services.callas import CallasClient
 
+from core import stage_timing
 from core.inspector import inspect_file, inspect_raster
 from core.pdf_inspector import MAX_SUPPORTED_PAGES, inspect_pdf, pages_text, union_area_share
 from core.pdf_exporter import convert_image_to_pdf
@@ -1734,20 +1735,25 @@ class BatchProcessor:
             dir=output_path.parent,
         ) as temporary_dir:
             page_refs = self._build_page_refs(ordered_files)
-            page_pdfs = self._prepare_page_pdfs(
-                page_refs,
-                Path(temporary_dir),
-            )
+            with stage_timing.stage("prepare_pages"):
+                page_pdfs = self._prepare_page_pdfs(
+                    page_refs,
+                    Path(temporary_dir),
+                )
 
             temporary_output = Path(temporary_dir) / "combined.pdf"
-            self._merge_page_pdfs(page_pdfs, temporary_output, order)
-            self._convert_rgb_to_cmyk(temporary_output, order)
-            self._check_prepress(temporary_output, order)
-            self._validate_created_pdf(
-                temporary_output,
-                page_refs,
-                Path(temporary_dir) / "validation",
-            )
+            with stage_timing.stage("merge"):
+                self._merge_page_pdfs(page_pdfs, temporary_output, order)
+            with stage_timing.stage("rgb_to_cmyk"):
+                self._convert_rgb_to_cmyk(temporary_output, order)
+            with stage_timing.stage("prepress_total"):
+                self._check_prepress(temporary_output, order)
+            with stage_timing.stage("validate_pdf"):
+                self._validate_created_pdf(
+                    temporary_output,
+                    page_refs,
+                    Path(temporary_dir) / "validation",
+                )
             temporary_output.replace(output_path)
 
     def _sweep_temp_dirs(self, root: Path) -> None:
@@ -1811,9 +1817,11 @@ class BatchProcessor:
             if not page_pdfs:
                 return None, "ни один файл заказа не удалось прочитать: " + "; ".join(skipped)
             combined = Path(temporary_dir) / "combined.pdf"
-            self._merge_page_pdfs(page_pdfs, combined, order)
+            with stage_timing.stage("merge"):
+                self._merge_page_pdfs(page_pdfs, combined, order)
             self._render_pdf_pages(combined, Path(temporary_dir) / "validation")
-            self._check_diagnostic_overprint(combined, order)
+            with stage_timing.stage("prepress_overprint"):
+                self._check_diagnostic_overprint(combined, order)
             combined.replace(output_path)
         note = (
             "в диагностический PDF не вошли: " + "; ".join(skipped) if skipped else None
@@ -2164,7 +2172,8 @@ class BatchProcessor:
         if not pdf_path.is_file() or pdf_path.stat().st_size == 0:
             raise ValueError("итоговый PDF не создан или файл пуст.")
         try:
-            return self._render_pdf_with_callas(pdf_path, 72, validation_dir)
+            with stage_timing.stage("control_render"):
+                return self._render_pdf_with_callas(pdf_path, 72, validation_dir)
         except CallasRenderUnavailableError:
             raise
         except Exception as exc:
