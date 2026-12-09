@@ -670,22 +670,59 @@ def _find_order(
     raise APIError(404, "order_not_found", "Заказ не найден.")
 
 
+def _parse_composite_file_id(file_id: str) -> tuple[str, str, int] | None:
+    """``run:[customer:]order:index`` → (run_id, заказ, индекс); иначе ``None``.
+
+    Такой id UI строит для файла без ``file_result_id`` (``decorateOrder`` в stores/checks.js),
+    бэкенд — в ``_decorate_order``. Номер заказа может содержать «:» (aggregate_id).
+    """
+    parts = str(file_id).split(":")
+    if len(parts) < 3 or not parts[0] or not parts[-1].isdigit():
+        return None
+    order_key = ":".join(parts[1:-1])
+    if not order_key:
+        return None
+    return parts[0], order_key, int(parts[-1])
+
+
 def _find_file(
     coordinator: RunCoordinator, file_id: str
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    composite = _parse_composite_file_id(file_id)
+    if composite is not None:
+        # Один прогон по id из самого id: никогда не обходим всю историю (~800 прогонов).
+        run_id, order_key, index = composite
+        try:
+            run = coordinator.get_run(run_id)
+        except RunNotFoundError:
+            raise APIError(404, "file_not_found", "Файл не найден.") from None
+        orders = run.get("orders") or {}
+        for order in orders.values() if isinstance(orders, dict) else orders:
+            order_id = str(order.get("order_id") or order.get("id") or "")
+            keys = {
+                order_id,
+                str(order.get("aggregate_id") or ""),
+                f"{order.get('customer_id')}:{order_id}",
+            }
+            if order_key not in keys:
+                continue
+            # Декорируем только найденный заказ, а не весь прогон.
+            _decorate_order(run, order)
+            files = order.get("files") or []
+            if index < len(files):
+                return run, files[index]
+        raise APIError(404, "file_not_found", "Файл не найден.")
+    if getattr(coordinator.repository, "find_file_by_id", None) is not None:
+        # SQL: стабильные числовые id уже искал coordinator.find_file_by_id, обход истории не нужен.
+        raise APIError(404, "file_not_found", "Файл не найден.")
     for run in sorted(
         coordinator.list_runs(),
         key=lambda item: item.get("created_at") or "",
         reverse=True,
     ):
         for order in _orders_from_run(run):
-            for index, item in enumerate(order.get("files") or []):
-                candidates = {
-                    str(item.get("id") or ""),
-                    str(item.get("file_id") or ""),
-                    f"{run['id']}:{order.get('order_id')}:{index}",
-                }
-                if file_id in candidates:
+            for item in order.get("files") or []:
+                if file_id in {str(item.get("id") or ""), str(item.get("file_id") or "")}:
                     return run, item
     raise APIError(404, "file_not_found", "Файл не найден.")
 
