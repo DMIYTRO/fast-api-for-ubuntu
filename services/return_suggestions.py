@@ -491,9 +491,45 @@ def _marker_signals(dto: Mapping[str, Any]) -> list[str]:
 _APPROX_SIZE_RE = re.compile(r"размер ≈(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) мм", re.IGNORECASE)
 
 
+def _fmt_mm(width: float, height: float) -> str:
+    return f"{round(width, 1):g}х{round(height, 1):g}"
+
+
+def _expected_size_text(message: str, item: Mapping[str, Any] | None, files: Sequence[Mapping[str, Any]]) -> str:
+    """«630х434 мм (без доливок)» — размер, который нужен (тот же размер ожидает проверка)."""
+    pair = _size_pair(item.get("expected_mm")) if item else None
+    if pair is None:
+        match = _EXPECTED_RE.search(message)
+        pair = (float(match.group(1)), float(match.group(2))) if match else None
+    if pair is None and item is None:
+        pair = next((p for p in (_size_pair(f.get("expected_mm")) for f in files) if p), None)
+    if pair is None:
+        return ""
+    text = f"{_fmt_mm(*pair)} мм"
+    source = item if item else (files[0] if files else None)
+    parsed = source.get("parsed") if source else None
+    fmt = _size_pair([parsed.get("width_mm"), parsed.get("height_mm")]) if isinstance(parsed, Mapping) else None
+    if fmt is None:
+        return text
+    # Формат из имени задаёт ориентацию; доливки — разница по обеим осям.
+    direct = (pair[0] - fmt[0], pair[1] - fmt[1])
+    turned = (pair[0] - fmt[1], pair[1] - fmt[0])
+    diff = min((direct, turned), key=lambda d: max(abs(d[0]), abs(d[1])))
+    if max(abs(diff[0]), abs(diff[1])) <= 0.5:
+        return f"{text} (без доливок)"
+    if abs(diff[0] - diff[1]) <= 0.5 and diff[0] > 0.5:
+        return f"{text} (формат {_fmt_mm(*fmt)} + доливки по {round(diff[0] / 2, 1):g} мм)"
+    return text
+
+
 def _received_size_note(dto: Mapping[str, Any]) -> str:
-    """«Ви завантажили макет розміром 101х101 мм» по ошибкам размера (пусто, если размер неизвестен)."""
+    """«Ви завантажили макет розміром 101х101 мм, а потрібно 630х434 мм (без доливок)».
+
+    Пусто, если размер загруженного файла неизвестен.
+    """
+    files = [item for item in dto.get("files") or () if isinstance(item, Mapping)]
     sizes: list[str] = []
+    needed: list[str] = []
     for message, item in _local_errors(dto):
         if _local_signal(message, dto) != SIZE_MISMATCH:
             continue
@@ -506,12 +542,18 @@ def _received_size_note(dto: Mapping[str, Any]) -> str:
             if pair is None:
                 continue
             width, height = pair
-        text = f"{round(width, 1):g}х{round(height, 1):g}"
+        text = _fmt_mm(width, height)
         if text not in sizes:
             sizes.append(text)
+            expected_text = _expected_size_text(message, item, files)
+            if expected_text and expected_text not in needed:
+                needed.append(expected_text)
     if not sizes:
         return ""
-    return "Ви завантажили макет розміром " + ", ".join(sizes) + " мм"
+    note = "Ви завантажили макет розміром " + ", ".join(sizes) + " мм"
+    if needed:
+        note += ", а потрібно " + ", ".join(needed)
+    return note
 
 
 def suggest_return_reasons(

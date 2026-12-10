@@ -38,6 +38,13 @@ DEFAULT_REFERENCE_SIZES_MM = MappingProxyType({
     "(SRA3)": (314.0, 434.0),
     "(SRA3P)": (324.0, 471.0),
 })
+#: Форматы изделия (из имени файла), для которых файл БЕЗ доливок: ожидаемый размер файла
+#: равен самому формату (заказ 26362200: 630×434, а не 634×438). Ориентация любая
+#: (434×630 == 630×434). Список будет расширяться (вырубка и другие постработы). Такие файлы
+#: не масштабируются, как и файлы с метками выше: только белые поля или центральная обрезка.
+DEFAULT_NO_BLEED_FORMATS_MM = ((630.0, 434.0), (890.0, 624.0), (690.0, 484.0), (990.0, 684.0))
+#: Допуск совпадения формата из имени с форматом без доливок, мм.
+NO_BLEED_FORMAT_TOLERANCE_MM = 0.5
 
 
 @dataclass(frozen=True)
@@ -124,6 +131,29 @@ class PrePressProfile:
 
     # Эталонный размер файла (с вылетами) по метке в имени — см. ``expected_size_mm``.
     reference_sizes_mm: Mapping[str, tuple[float, float]] = DEFAULT_REFERENCE_SIZES_MM
+    # Форматы изделия без доливок — см. ``DEFAULT_NO_BLEED_FORMATS_MM``.
+    no_bleed_formats_mm: tuple[tuple[float, float], ...] = DEFAULT_NO_BLEED_FORMATS_MM
+
+    def is_no_bleed_format(self, width_mm: float | None, height_mm: float | None) -> bool:
+        """Формат из имени файла — один из форматов без доливок (в любой ориентации)."""
+        if not width_mm or not height_mm:
+            return False
+        tolerance = NO_BLEED_FORMAT_TOLERANCE_MM
+        for fw, fh in self.no_bleed_formats_mm:
+            for w, h in ((fw, fh), (fh, fw)):
+                if abs(float(width_mm) - w) <= tolerance and abs(float(height_mm) - h) <= tolerance:
+                    return True
+        return False
+
+    def is_no_scale(self, name: str, width_mm: float | None = None, height_mm: float | None = None) -> bool:
+        """Файл никогда не масштабируется: метка в имени или формат без доливок."""
+        return self.is_no_scale_name(name) or self.is_no_bleed_format(width_mm, height_mm)
+
+    def bleed_for_format_mm(self, name: str, width_mm: float | None, height_mm: float | None, bleed_mm: float) -> float:
+        """Вылет с одной стороны для файла: 0 у формата без доливок, иначе ``bleed_mm``."""
+        if self.reference_size_mm(name) is None and self.is_no_bleed_format(width_mm, height_mm):
+            return 0.0
+        return float(bleed_mm)
 
     def reference_size_mm(self, name: str) -> tuple[float, float] | None:
         """Эталонный размер с вылетами по метке в имени файла или ``None``.
@@ -147,6 +177,8 @@ class PrePressProfile:
         reference = self.reference_size_mm(name)
         if reference is not None:
             return reference
+        if self.is_no_bleed_format(width_mm, height_mm):
+            return (float(width_mm), float(height_mm))
         extra = self.size_extra_mm if extra_mm is None else float(extra_mm)
         return (float(width_mm) + extra, float(height_mm) + extra)
 

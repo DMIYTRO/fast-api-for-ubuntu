@@ -106,7 +106,12 @@ def candidate_reason(check: FileCheck, processor: "BatchProcessor") -> str | Non
     """``None`` — файл можно отдать Callas; иначе короткая причина пропуска (для журнала)."""
     # Первым: помеченный файл не получает полей Callas ни при каких размерах.
     profile = getattr(processor, "profile", None)
-    if profile is not None and profile.is_no_scale_name(check.path.name):
+    parsed_format = getattr(check, "parsed", None)
+    if profile is not None and profile.is_no_scale(
+        check.path.name,
+        getattr(parsed_format, "width_mm", None),
+        getattr(parsed_format, "height_mm", None),
+    ):
         return "no_scale_name"
     if getattr(check, "broken", None):
         return "broken"

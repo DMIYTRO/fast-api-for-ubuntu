@@ -953,7 +953,7 @@ class BatchProcessor:
         (``PrePressProfile.is_no_scale_name``) получает только ``canvas``: белые поля и/или
         центральная обрезка без масштаба, без показа скрытых вылетов и вытягивания.
         """
-        check.no_scale = self.profile.is_no_scale_name(check.path.name)
+        check.no_scale = self._is_no_scale(check)
         if self.pdf_resizer is None or not pages:
             return None
         mismatched = [
@@ -984,7 +984,7 @@ class BatchProcessor:
                 getattr(page, "hidden_margins_mm", ()),
                 no_scale=check.no_scale,
                 client_boxes=self._client_boxes(page),
-                bleed_mm=self.size_extra_mm / 2.0,
+                bleed_mm=self._bleed_mm(check),
             )
             for page in pages
         }
@@ -1127,6 +1127,25 @@ class BatchProcessor:
             correction_has_enough_dpi = False
         self._validate_raster_content(check, correction_has_enough_dpi, scopes)
 
+    def _is_no_scale(self, check: FileCheck) -> bool:
+        """Метка «без масштабирования» в имени или формат изделия без доливок."""
+        parsed = check.parsed
+        return self.profile.is_no_scale(
+            check.path.name,
+            getattr(parsed, "width_mm", None),
+            getattr(parsed, "height_mm", None),
+        )
+
+    def _bleed_mm(self, check: FileCheck) -> float:
+        """Вылет с одной стороны для файла: 0 у формата без доливок."""
+        parsed = check.parsed
+        return self.profile.bleed_for_format_mm(
+            check.path.name,
+            getattr(parsed, "width_mm", None),
+            getattr(parsed, "height_mm", None),
+            self.size_extra_mm / 2.0,
+        )
+
     def _expected_mm(self, check: FileCheck) -> tuple[float, float]:
         """Ожидаемый размер с вылетами; эталон по метке в имени ((SRA3), (SRA3P)) — как есть."""
         parsed = check.parsed
@@ -1153,7 +1172,7 @@ class BatchProcessor:
         source_dpi = (check.dpi_x or 0.0, check.dpi_y or 0.0)
         # Метка «без масштабирования» в имени ((SRA3), (SRA3P), (BAN)): только белые поля
         # или центральная обрезка в исходном разрешении, без поворота.
-        check.no_scale = self.profile.is_no_scale_name(check.path.name)
+        check.no_scale = self._is_no_scale(check)
         if check.no_scale:
             plans = [
                 analyze_canvas(
@@ -2126,7 +2145,7 @@ class BatchProcessor:
             raise ValueError("коррекция размера PDF запланирована, но callas QuickFix не настроен")
         resized = temporary_dir / f"resized_{page_number}_{item.path.stem}.pdf"
         plans = dict(item.pdf_resize_plans)
-        self.pdf_resizer(item.input_path, resized, plans, self.size_extra_mm / 2.0, item.path.stem)
+        self.pdf_resizer(item.input_path, resized, plans, self._bleed_mm(item), item.path.stem)
         item.processing_actions.append({
             "kind": "size_correction",
             "method": "callas_quickfix",
