@@ -499,3 +499,19 @@ class LayeredSingleSideReturnTests(unittest.TestCase):
 
             self.assertEqual(name, composite.name)
             self.assertTrue((input_path / RETURN_PREVIEWS_RELATIVE_PATH / name).is_file())
+
+
+class MultiPageSideTests(unittest.TestCase):
+    def test_two_page_back_pdf_uses_its_first_page_preview(self) -> None:
+        # Заказ 26361384: face — 1 страница, back — PDF на 2 страницы; превью back
+        # лежат как <имя>_face_preview / <имя>_back_preview, без <имя>_preview.
+        from services.return_preview import _page_preview_of_side
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            first = Path(temporary_directory) / "x-back_face_preview.png"
+            second = Path(temporary_directory) / "x-back_back_preview.png"
+            first.write_bytes(b"1")
+            second.write_bytes(b"2")
+            candidates = {first.name: first, second.name: second}
+            self.assertEqual(_page_preview_of_side(candidates, "x-back_preview.png"), first)
+            self.assertIsNone(_page_preview_of_side(candidates, "y-back_preview.png"))

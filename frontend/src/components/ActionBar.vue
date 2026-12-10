@@ -7,6 +7,8 @@ const emit = defineEmits(["clear", "action", "remove-return-line", "clear-return
 // Большой справочник показывается свёрнутым по категориям (как в «Причинах возврата» карточки).
 const COLLAPSE_ABOVE = 60;
 const mode = ref("");
+const incompleteConfirmed = ref(false);
+const incompleteKits = computed(() => (props.kits || []).filter((kit) => kit.incomplete));
 const comment = ref("");
 const selectedReasons = ref([]);
 const reasonSearch = ref("");
@@ -87,6 +89,7 @@ function prepare(action) {
 }
 async function openReject() {
   mode.value = "reject";
+  incompleteConfirmed.value = false;
   await nextTick();
   searchInput.value?.focus({ preventScroll: true });
 }
@@ -94,6 +97,7 @@ function reset() {
   mode.value = ""; comment.value = ""; selectedReasons.value = []; reasonSearch.value = "";
 }
 function submit() {
+  if (incompleteKits.value.length && !incompleteConfirmed.value) return;
   // Общие причины передаются отдельно: стор добавит их к своим причинам каждого заказа.
   emit("action", "reject", selectedReasons.value.length || comment.value
     ? { selected: [...selectedReasons.value], custom: comment.value }
@@ -155,6 +159,7 @@ defineExpose({ prepare });
 
       <div class="return-body">
         <div class="return-choose">
+          <div v-if="incompleteKits.length" class="kit-return-warning" role="alert"><strong>Неполный комплект</strong><span v-for="kit in incompleteKits" :key="kit.main_id">Комплект {{ kit.main_id }}: ожидается {{ kit.size }}, в проверке {{ kit.present }}<template v-if="kit.missing_ids.length">; нет заказов: {{ kit.missing_ids.join(", ") }}</template>. Заказчик прислал не весь комплект — он целиком уйдёт на доработку.</span><label><input type="checkbox" v-model="incompleteConfirmed"> Подтверждаю возврат неполного комплекта клиенту</label></div>
           <div v-for="kit in kits" :key="kit.main_id" class="kit-return-warning" role="alert"><strong>Комплект {{ kit.main_id }} ({{ kit.size }} заказов, выбрано {{ kit.selected }})</strong><span>Sborka вернёт клиенту весь комплект одним возвратом через главный заказ {{ kit.main_id }}: один комментарий и одно превью. Все заказы комплекта в этой проверке тоже будут возвращены; заказы, которые ещё проверяются, — после окончания проверки.</span></div>
           <template v-if="reasons?.length">
             <p class="return-suggestions-title bulk-return-title">Общие причины — добавятся ко всем выбранным заказам</p>
@@ -233,7 +238,7 @@ defineExpose({ prepare });
       <footer>
         <span>{{ commonLines.length ? `Общих причин: ${commonLines.length}` : "Общие причины не выбраны" }}</span>
         <button class="button secondary" type="button" @click="mode = ''">Отмена</button>
-        <button class="button danger" :disabled="busy">Подтвердить возврат</button>
+        <button class="button danger" :disabled="busy || (incompleteKits.length > 0 && !incompleteConfirmed)" :title="incompleteKits.length && !incompleteConfirmed ? 'Подтвердите возврат неполного комплекта' : ''">Подтвердить возврат</button>
       </footer>
     </form>
   </div></Teleport>

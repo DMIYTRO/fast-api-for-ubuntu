@@ -393,8 +393,8 @@ def prepare_return_preview_name(
             ).name
 
     if {"face", "back"}.issubset(sides):
-        face_path = _find_candidate(candidates, sides["face"])
-        back_path = _find_candidate(candidates, sides["back"])
+        face_path = _find_candidate(candidates, sides["face"]) or _page_preview_of_side(candidates, sides["face"])
+        back_path = _find_candidate(candidates, sides["back"]) or _page_preview_of_side(candidates, sides["back"])
         if not face_path or not back_path:
             raise ReturnPreviewNotFoundError(
                 f"Не найдены превью face/back для заказа №{order_id}."
@@ -573,6 +573,21 @@ def _add_candidate(candidates: dict[str, Path], locked: set[str], path: Path) ->
         for name in twins:
             del candidates[name]
     candidates[path.name] = path
+
+
+def _page_preview_of_side(candidates: dict[str, Path], expected_name: str) -> Path | None:
+    """Превью первой страницы многостраничного PDF стороны.
+
+    У PDF с двумя страницами (нарушение правила страниц, заказ 26361384: файл back
+    на 2 страницы) превью называются ``<имя>_face_preview`` / ``<имя>_back_preview``
+    по страницам, а ожидаемого ``<имя>_preview`` нет. Для возврата берём первую.
+    """
+    stem = re.sub(r"_preview\.[A-Za-z]+$", "", expected_name)
+    for page_side in ("face", "back"):
+        found = _find_candidate(candidates, f"{stem}_{page_side}_preview.png")
+        if found is not None:
+            return found
+    return None
 
 
 def _find_candidate(candidates: dict[str, Path], name: str) -> Path | None:

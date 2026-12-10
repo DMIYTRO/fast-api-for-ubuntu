@@ -29,6 +29,11 @@ const showBackToTop = ref(false);
 const checkPanel = ref(null);
 const actionBar = ref(null);
 // Карточки комплектов — над одиночными заказами, только на первой странице списка.
+// Выбранные комплекты с данными о неполноте (из сводок комплектов) для подтверждения возврата.
+const returnKits = computed(() => checks.selectedKits.map((kit) => {
+  const summary = kits.summaryOf(kit.main_id);
+  return { ...kit, incomplete: Boolean(summary?.incomplete), present: summary?.present ?? null, missing_ids: summary?.missing_ids || [] };
+}));
 const visibleKits = computed(() => (checks.page === 1 ? kits.visibleSummaries : []));
 function flash(message) {
   toast.value = message;
@@ -189,7 +194,7 @@ onBeforeUnmount(() => {
     <div v-else class="loading-page"><span class="spinner"></span> Загружаем рабочий пульт…</div>
   </main>
   <StartCheckPanel ref="checkPanel" :open="checks.drawerOpen" :config="checks.config" :busy="checks.loading" @close="checks.drawerOpen = false" @start="checks.start" />
-  <ActionBar ref="actionBar" :kits="checks.selectedKits" :orders="checks.selectedOrders" :count="checks.selected.length" :selected-ids="checks.selected" :comments="checks.selectedReturnComments" :return-lines="checks.selectedReturnLines" :can-print="checks.canPrint" :needs-print-confirmation="checks.printNeedsConfirmation" :print-needs-build="checks.printNeedsBuild" :confirm-messages="checks.printConfirmMessages" :block-reason="checks.printBlockReason" :busy="actionBusy" :reasons="checks.config?.return_reasons || []" @clear="checks.clearSelection" @action="act" @remove-return-line="checks.removeReturnLine" @clear-return="checks.clearReturnLines" />
+  <ActionBar ref="actionBar" :kits="returnKits" :orders="checks.selectedOrders" :count="checks.selected.length" :selected-ids="checks.selected" :comments="checks.selectedReturnComments" :return-lines="checks.selectedReturnLines" :can-print="checks.canPrint" :needs-print-confirmation="checks.printNeedsConfirmation" :print-needs-build="checks.printNeedsBuild" :confirm-messages="checks.printConfirmMessages" :block-reason="checks.printBlockReason" :busy="actionBusy" :reasons="checks.config?.return_reasons || []" @clear="checks.clearSelection" @action="act" @remove-return-line="checks.removeReturnLine" @clear-return="checks.clearReturnLines" />
   <div v-if="checks.conflictPrompt" class="confirm-backdrop">
     <section class="confirm-card">
       <h3>Файл уже существует</h3>
