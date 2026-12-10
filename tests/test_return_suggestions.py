@@ -238,12 +238,8 @@ def test_other_size_messages_are_size_mismatch(reasons, message):
     assert signals(items) == ["size_mismatch"]
 
 
-def test_size_rejected_beyond_limits_is_only_suggested(reasons):
-    """Отклонённый за допусками размер с настоящим DPI — подсказка, а не выбор за оператора.
-
-    Автоматически причина «размер» отмечается только для растра без разрешения в файле
-    (``tests/test_resolution_missing.py``).
-    """
+def test_size_rejected_beyond_limits_is_preselected_with_received_size(reasons):
+    """Размер за пределами коррекции (26362200) — причина отмечена и называет реальный размер."""
     message = (
         "размер 442.4x442.4 мм; ожидается 154.0x154.0 мм: для приведения к размеру без "
         "масштабирования: обрезка 288.40x288.40 мм, до 144.2 мм с края; максимум коррекции "
@@ -251,7 +247,8 @@ def test_size_rejected_beyond_limits_is_only_suggested(reasons):
     )
     items = suggest_return_reasons(order_dto(file_errors=[message], expected=(154.0, 154.0)), reasons)
     size = {item["signal"]: item for item in items}["size_mismatch"]
-    assert size["confidence"] == "medium" and size["preselect"] is False
+    assert size["preselect"] is True
+    assert size["text"].endswith(". Ви завантажили макет розміром 442.4х442.4 мм")
 
 
 def test_pitstop_page_size_uses_file_expected_size(reasons):
@@ -695,3 +692,17 @@ def test_size_note_added_to_exact_catalogue_reason(reasons):
     dto["files"][0].update(actual_width_mm=50.0, actual_height_mm=90.0)
     item = {i["signal"]: i for i in suggest_return_reasons(dto, reasons)}["size_exact_catalogue"]
     assert item["text"].endswith(". Ви завантажили макет розміром 50х90 мм")
+
+
+def test_size_beyond_correction_makes_order_red_even_with_diagnostic_pdf():
+    from pathlib import Path
+
+    from processing.models import FileCheck, OrderCheck
+    from services.batch_adapter import OrderArtifacts, completed_order_status
+
+    item = FileCheck(path=Path("a-face.tif"))
+    item.errors = ["размер 424.0x598.0 мм; ожидается 438.0x634.0 мм: максимум коррекции 10.0 мм с каждого края — пришлите макет нужного размера"]
+    item.resample_decision = "reject"
+    item.resample_reason = "для приведения к размеру: белые поля; максимум коррекции 10.0 мм с каждого края — пришлите макет нужного размера"
+    order = OrderCheck(order_id="26362200", customer_id="14170", files=[item])
+    assert completed_order_status(order, OrderArtifacts(pdf_kind="diagnostic")) == "error"

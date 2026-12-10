@@ -98,6 +98,9 @@ _LOCAL_PATTERN_SIGNALS: tuple[tuple[re.Pattern[str], str], ...] = tuple(
 _RGB_COLOUR_MODEL_RE = re.compile(r"^цветовая модель (?:(?!не входит).)*rgb", re.IGNORECASE)
 #: Размер отклонён из-за разрешения: причина — низкое разрешение, а не размер.
 _LOW_DPI_AFTER_CORRECTION_RE = re.compile(r"после коррекции эффективное разрешение", re.IGNORECASE)
+#: Размер за пределами коррекции («максимум коррекции … пришлите макет нужного размера»):
+#: файл заведомо не того размера — причина отмечается сама, с реальным размером в тексте.
+_BEYOND_CORRECTION_RE = re.compile(r"максимум коррекции .*пришлите макет нужного размера", re.IGNORECASE)
 _SIZE_TEXT_RE = re.compile(
     r"размер (\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) мм[;,] ожидается (\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) мм",
     re.IGNORECASE,
@@ -359,7 +362,13 @@ def _collect(dto: Mapping[str, Any]) -> tuple[_Hits, list[tuple[float, float]], 
         signal = _local_signal(message, dto)
         if signal is None:
             continue
-        confidence = MEDIUM if signal == SIZE_MISMATCH and not _RESOLUTION_MISSING_RE.search(message) else None
+        confidence = (
+            MEDIUM
+            if signal == SIZE_MISMATCH
+            and not _RESOLUTION_MISSING_RE.search(message)
+            and not _BEYOND_CORRECTION_RE.search(message)
+            else None
+        )
         hits.add(signal, _local_evidence(message, _file_name(item) if item else None), confidence)
         if signal != SIZE_MISMATCH:
             continue

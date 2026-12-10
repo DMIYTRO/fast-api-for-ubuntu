@@ -120,6 +120,8 @@ def completed_order_status(order: OrderCheck, artifacts: OrderArtifacts) -> str:
             or (not order.passed and artifacts.pdf_kind != "diagnostic")
             or has_page_rule_violation(order)
             or any(item.pdf_size_mismatch for item in order.files)
+            # Размер далеко за пределами коррекции (26362200: 424×598 вместо 438×634 мм).
+            or any(item.size_beyond_correction for item in order.files)
             # Сторона повёрнута для совмещения (processing/side_rotation.py): итоговый PDF
             # настоящий, но заказ красный — оператор сверяет превью и подтверждает печать.
             or bool(getattr(order, "side_alignment", None))

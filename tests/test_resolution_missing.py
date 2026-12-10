@@ -153,12 +153,13 @@ def test_file_without_resolution_preselects_size_mismatch_only():
     assert "442" not in items[0]["evidence"] and "72" not in items[0]["evidence"]
 
 
-def test_ordinary_rejected_size_is_still_only_suggested():
+def test_rejected_size_beyond_correction_is_preselected():
+    """Размер за пределами коррекции (26362200) отмечается сам, как и растр без DPI."""
     check = _validate(_raster(specified=True))
     items = {item["signal"]: item for item in _suggestions(check)}
 
-    assert items["size_mismatch"]["preselect"] is False
-    assert items["size_mismatch"]["confidence"] == "medium"
+    assert items["size_mismatch"]["preselect"] is True
+    assert items["size_mismatch"]["confidence"] == "high"
 
 
 def test_message_without_pixels_still_classified():

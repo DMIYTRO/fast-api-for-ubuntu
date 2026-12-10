@@ -404,7 +404,8 @@ def test_readable_raster_with_local_findings_builds_diagnostic_with_real_tools(t
     assert not order.passed
     result = adapter.process_order(order)
     assert result.pdf_path is not None, result.pitstop_skipped_reason
-    assert result.pdf_path.parent.name == "Rework"
+    # Размер 35×35 мм вместо 90×50 за пределами коррекции: заказ красный (26362200), не Rework.
+    assert result.pdf_path.parent.name == "Failed"
     assert source.read_bytes() == before
     assert "не настроена" in result.pitstop_skipped_reason
 

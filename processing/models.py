@@ -144,6 +144,14 @@ class FileCheck:
     def passed(self) -> bool:
         return not self.errors and self.resample_decision != "ask_confirmation"
 
+    @property
+    def size_beyond_correction(self) -> bool:
+        """Размер файла за пределами коррекции («максимум коррекции … пришлите макет»).
+
+        Такой заказ красный, даже если собран диагностический PDF: файл не того размера.
+        """
+        return self.resample_decision == "reject" and "максимум коррекции" in (self.resample_reason or "")
+
 
 @dataclass
 class OrderCheck:
