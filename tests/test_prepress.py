@@ -378,6 +378,85 @@ def test_run_analysis_returns_parsed_root(tmp_path):
     assert result.exit_code == 0 and icc_pages(report_root) == [1]
 
 
+# ----------------------------------------------------------------------------- общий снимок
+def _recording_analyzer(tmp_path, seen, *, boom_profile=None):
+    def handler(xml, profile):
+        def run(pdf, mode):
+            seen.append((profile, pdf, pdf.is_file()))
+            if profile == boom_profile:
+                raise RuntimeError("сбой проверки")
+            return {"xml": xml}
+
+        return run
+
+    profiles = {
+        WARN_FONTS_PROFILE: handler(fonts_report_xml([]), WARN_FONTS_PROFILE),
+        PPI_PROFILE: handler(ppi_report_xml([]), PPI_PROFILE),
+        OVERPRINT_PROFILE: handler(overprint_report_xml([]), OVERPRINT_PROFILE),
+    }
+    client = FakeCallasProcessClient(
+        tmp_path / "jobs", profiles,
+        separations_factory=lambda pdf, out: make_separations(out, [{"k100": 0.0}]),
+    )
+    return PrepressAnalyzer(client)
+
+
+def test_prepress_call_copies_pdf_once_and_shares_snapshot(tmp_path, monkeypatch):
+    import services.callas.analysis as analysis
+
+    copies = []
+    real_copy = analysis.shutil.copyfile
+    monkeypatch.setattr(analysis.shutil, "copyfile", lambda a, b: (copies.append(b), real_copy(a, b))[1])
+    seen = []
+    result = _recording_analyzer(tmp_path, seen)(pdf_of(tmp_path), "o")
+    assert [r["status"] for r in result.values()] == ["ok"] * 4
+    assert len(copies) == 1
+    assert len(seen) == 3 and {path for _p, path, _e in seen} == {copies[0]}
+    assert all(exists for _p, _path, exists in seen)  # снимок жил, пока шли проверки
+    assert not copies[0].parent.exists()
+
+
+def test_prepress_snapshot_removed_when_a_check_fails(tmp_path):
+    seen = []
+    result = _recording_analyzer(tmp_path, seen, boom_profile=PPI_PROFILE)(pdf_of(tmp_path), "o")
+    assert result["high_ppi"]["status"] == "failed" and result["fonts"]["status"] == "ok"
+    assert not seen[0][1].parent.exists()
+
+
+def test_prepress_snapshot_copy_failure_fails_analysis_checks_only(tmp_path, monkeypatch):
+    import services.callas.analysis as analysis
+
+    def no_space(_src, _dst):
+        raise OSError(122, "Disk quota exceeded")
+
+    monkeypatch.setattr(analysis.shutil, "copyfile", no_space)
+    seen = []
+    result = _recording_analyzer(tmp_path, seen)(pdf_of(tmp_path), "o")
+    for key in ("fonts", "high_ppi", "overprint"):
+        assert result[key]["status"] == "failed" and "Disk quota exceeded" in result[key]["error"]
+    assert result["black_solid"]["status"] == "ok"
+    assert seen == []
+
+
+def test_run_analysis_copies_without_snapshot_and_reuses_given_one(tmp_path, monkeypatch):
+    import services.callas.analysis as analysis
+
+    copies = []
+    real_copy = analysis.shutil.copyfile
+    monkeypatch.setattr(analysis.shutil, "copyfile", lambda a, b: (copies.append(b), real_copy(a, b))[1])
+    seen = []
+    client = FakeCallasProcessClient(
+        tmp_path / "j", {"p": lambda pdf, mode: (seen.append(pdf), {"xml": icc_report_xml([1])})[1]}
+    )
+    pdf = pdf_of(tmp_path)
+    run_analysis(client, pdf, "p", "x")
+    assert len(copies) == 1 and seen[-1] == copies[0]
+    with analysis.analysis_snapshot(pdf) as snap:
+        assert len(copies) == 2
+        run_analysis(client, pdf, "p", "y", snapshot=snap)
+        assert len(copies) == 2 and seen[-1] == snap
+
+
 # ----------------------------------------------------------------------------- clipping group
 def test_pitstop_clipping_issues_form_one_group_with_count_pages_and_fix_plan():
     def issue(page):

@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
 from core import stage_timing
-from services.callas.analysis import run_analysis
+from services.callas.analysis import analysis_snapshot, run_analysis
 from services.callas.black_solid import DEFAULT_MIN_SOLID_SIZE_MM, detect_black_solid
 from services.callas.prepress_reports import fonts_report, high_ppi_report, overprint_report
 from services.callas.tac import TAC_LIMIT_PERCENT, measure_tac
@@ -76,9 +77,12 @@ class PrepressAnalyzer:
         self.black_solid_min_size_mm = black_solid_min_size_mm
 
     # -------------------------------------------------------------- fonts
-    def check_fonts(self, pdf: Path | str, label: str, previous: dict[str, Any] | None = None) -> dict[str, Any]:
+    def check_fonts(
+        self, pdf: Path | str, label: str, previous: dict[str, Any] | None = None,
+        *, snapshot: Path | None = None,
+    ) -> dict[str, Any]:
         try:
-            _result, root = run_analysis(self.client, pdf, WARN_FONTS_PROFILE, f"fonts-{label}")
+            _result, root = run_analysis(self.client, pdf, WARN_FONTS_PROFILE, f"fonts-{label}", snapshot=snapshot)
             report = fonts_report(root)
         except Exception as exc:  # noqa: BLE001
             logger.warning("prepress.fonts_failed label=%s error=%s", label, exc)
@@ -97,9 +101,9 @@ class PrepressAnalyzer:
         return {"status": "ok", **report, "converted": converted, "message": message}
 
     # -------------------------------------------------------------- ppi
-    def check_high_ppi(self, pdf: Path | str, label: str) -> dict[str, Any]:
+    def check_high_ppi(self, pdf: Path | str, label: str, *, snapshot: Path | None = None) -> dict[str, Any]:
         try:
-            _result, root = run_analysis(self.client, pdf, PPI_PROFILE, f"ppi-{label}")
+            _result, root = run_analysis(self.client, pdf, PPI_PROFILE, f"ppi-{label}", snapshot=snapshot)
             report = high_ppi_report(root, self.high_ppi_limit)
         except Exception as exc:  # noqa: BLE001
             logger.warning("prepress.ppi_failed label=%s error=%s", label, exc)
@@ -165,12 +169,12 @@ class PrepressAnalyzer:
             return _failed(exc)
 
     # ---------------------------------------------------------- overprint
-    def check_overprint(self, pdf: Path | str, label: str) -> dict[str, Any]:
+    def check_overprint(self, pdf: Path | str, label: str, *, snapshot: Path | None = None) -> dict[str, Any]:
         """Overprint на любом объекте; ``message`` — блокирующая ошибка, ``technical_message`` — справка."""
         if self.overprint_profile is None:
             return {"status": "skipped"}
         try:
-            _result, root = run_analysis(self.client, pdf, self.overprint_profile, f"overprint-{label}")
+            _result, root = run_analysis(self.client, pdf, self.overprint_profile, f"overprint-{label}", snapshot=snapshot)
             report = overprint_report(root, self.overprint_ignore_spots)
         except Exception as exc:  # noqa: BLE001
             logger.warning("prepress.overprint_failed label=%s error=%s", label, exc)
@@ -201,7 +205,12 @@ class PrepressAnalyzer:
 
     # -------------------------------------------------------------- all
     def __call__(self, pdf: Path | str, label: str, previous: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Независимые проверки идут параллельно (у каждой свой job_id и своя копия PDF).
+        """Независимые проверки идут параллельно (у каждой свой job_id).
+
+        Проверки на ``run_analysis`` (шрифты, ppi, overprint) делят ОДИН локальный снимок
+        PDF: он делается один раз на вызов и только читается, поэтому /tmp не держит
+        по копии на каждую проверку. Если снимок не удалось сделать (например, квота),
+        эти проверки возвращают ``{"status": "failed", ...}``, остальные идут как обычно.
 
         Результат собирается в прежнем порядке ключей: fonts, high_ppi, black_solid, затем
         overprint (если включён). Сбой одной проверки превращается в её
@@ -210,21 +219,45 @@ class PrepressAnalyzer:
         (первым по порядку, как при последовательном вызове).
         """
         previous = previous or {}
-        with ThreadPoolExecutor(max_workers=4, thread_name_prefix="prepress") as pool:
+        with ExitStack() as stack:
+            snapshot: Path | None = None
+            snapshot_error: OSError | None = None
+            if self.general_checks or self.overprint_profile is not None:
+                try:
+                    snapshot = stack.enter_context(analysis_snapshot(pdf))
+                except OSError as exc:
+                    snapshot_error = exc
+                    logger.warning("prepress.snapshot_failed label=%s error=%s", label, exc)
+            pool = stack.enter_context(
+                ThreadPoolExecutor(max_workers=4, thread_name_prefix="prepress")
+            )
             futures: dict[str, Any] = {}
 
             def timed(name: str, fn: Any) -> Any:
                 # Замер этапа в потоке пула; замер заказа переносится propagate().
-                def run(*args: Any) -> Any:
+                def run(*args: Any, **kwargs: Any) -> Any:
                     with stage_timing.stage(f"prepress_{name}"):
-                        return fn(*args)
+                        return fn(*args, **kwargs)
 
                 return stage_timing.propagate(run)
 
+            def snapshot_failed(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+                return _failed(snapshot_error)
+
+            def analysis_check(fn: Any) -> Any:
+                return snapshot_failed if snapshot_error is not None else fn
+
             if self.general_checks:
-                futures["fonts"] = pool.submit(timed("fonts", self.check_fonts), pdf, label, previous.get("fonts"))
-                futures["high_ppi"] = pool.submit(timed("high_ppi", self.check_high_ppi), pdf, label)
+                futures["fonts"] = pool.submit(
+                    timed("fonts", analysis_check(self.check_fonts)), pdf, label, previous.get("fonts"),
+                    snapshot=snapshot,
+                )
+                futures["high_ppi"] = pool.submit(
+                    timed("high_ppi", analysis_check(self.check_high_ppi)), pdf, label, snapshot=snapshot
+                )
                 futures["black_solid"] = pool.submit(timed("black_solid", self.check_black_solid), pdf, label)
             if self.overprint_profile is not None:
-                futures["overprint"] = pool.submit(timed("overprint", self.check_overprint), pdf, label)
+                futures["overprint"] = pool.submit(
+                    timed("overprint", analysis_check(self.check_overprint)), pdf, label, snapshot=snapshot
+                )
             return {name: future.result() for name, future in futures.items()}

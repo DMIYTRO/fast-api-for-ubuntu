@@ -96,6 +96,7 @@ from services.return_preview import (
 from core.preview_cache import full_preview_cache_path, preview_media_type, preview_variants
 from services.repository import InMemoryRunRepository, RunRepository
 from services.event_retention import run_event_retention
+from services.callas.temp_sweep import run_orphan_snapshot_sweep
 from services.storage_cleanup import ensure_file_log as ensure_cleanup_log, run_storage_cleanup
 
 try:
@@ -1352,11 +1353,16 @@ def create_app(
                 ),
                 name="image-magic-storage-cleanup",
             )
+        snapshot_sweep_task = asyncio.create_task(
+            run_orphan_snapshot_sweep(retention_stop),
+            name="image-magic-callas-snapshot-sweep",
+        )
         try:
             yield
         finally:
             logger.info("application.stopping")
             retention_stop.set()
+            await snapshot_sweep_task
             if retention_task is not None:
                 await retention_task
             if cleanup_task is not None:
