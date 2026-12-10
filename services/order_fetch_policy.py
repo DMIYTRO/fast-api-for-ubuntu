@@ -16,6 +16,7 @@ _REWORK_PART = re.compile(r"^доработка макета\b", re.I)
 _EXCLUDED_POSTPRESS_PART = re.compile(
     r"^(?:доработка макета|разработка макета|комплект|face|back|лицо|оборот)\b", re.I
 )
+_PACKAGING_PART = re.compile(r"^пластиков(?:ый|ий) бокс\b", re.I)
 _FOLD_PART = re.compile(r"сгиб|згин|б[иі]г|фальц|\bfold\b", re.I)
 
 
@@ -29,7 +30,10 @@ def _order_id(name: str) -> str | None:
 def _route(post_text: str, *, exclude_rework: bool, exclude_postpress: bool) -> str:
     parts = [" ".join(part.split()) for part in html.unescape(post_text).split(";")]
     rework = exclude_rework and any(_REWORK_PART.search(part) for part in parts)
-    operations = [part for part in parts if part and not _EXCLUDED_POSTPRESS_PART.search(part)]
+    operations = [
+        part for part in parts
+        if part and not _EXCLUDED_POSTPRESS_PART.search(part) and not _PACKAGING_PART.match(part)
+    ]
     postpress = exclude_postpress and (
         any(_FOLD_PART.search(part) for part in operations)
         or any(operation["kind"] != "lamination" for operation in postpress_operations(";".join(operations)))

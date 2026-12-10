@@ -69,6 +69,17 @@ def test_design_development_is_not_rework_or_postpress():
     assert result == {name: ""}
 
 
+def test_plastic_box_does_not_trigger_postpress_diversion():
+    names = [filename(order_id) for order_id in ("26363465", "101", "102", "103")]
+    result, _ = classify([
+        {"id": "26363465", "post_text": "Пластиковый бокс: 4 шт."},
+        {"id": "101", "post_text": "Рулонна ламінація; пластиковий бокс: 4 шт."},
+        {"id": "102", "post_text": "Пластиковый бокс: 4 шт.; Люверсовка: 8 шт."},
+        {"id": "103", "post_text": "Пластиковый бокс: 4 шт.; Доработка макета"},
+    ], names)
+    assert result == dict(zip(names, ["", "", "postpress", "rework"]))
+
+
 def test_rework_alone_respects_disabled_flag_and_lamination_is_ignored():
     records = [{"id": "100", "post_text": "доработка&nbsp;макета: ; Рулонна ламінація 25 мікрон;"}]
     result, _ = classify(records, exclude_rework=False)
