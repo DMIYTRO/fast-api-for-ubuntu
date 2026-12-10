@@ -1,0 +1,12 @@
+[Unit]
+Description=Monitor and clean the ubuntu user's /tmp (tmpfs quota)
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/v2-web-platform-FastApi
+# Первую неделю --dry-run (только лог would_*). Для боевого режима уберите --dry-run
+# и выполните: sudo systemctl daemon-reload
+ExecStart=/home/ubuntu/v2-web-platform-FastApi/.venv/bin/python scripts/tmp_guard.py --dry-run
+Nice=10
+IOSchedulingClass=idle
