@@ -237,7 +237,9 @@ function togglePageSelection() {
     <KitPreviewGallery
       v-if="gallery"
       :initial="gallery.initial"
-      :load-orders="() => kits.loadAllMembers(main)"
+      :load-orders="(id) => kits.loadAllMembers(id)"
+      :main-id="main"
+      :kit-list="kits.visibleSummaries"
       :size="size"
       @close="closeGallery"
     />
