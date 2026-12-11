@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { useAuthStore } from "../stores/auth.js";
 import { useChecksStore } from "../stores/checks.js";
@@ -15,6 +15,7 @@ import RunHistory from "../components/RunHistory.vue";
 import OrderFilters from "../components/OrderFilters.vue";
 import RunOrderCard from "../components/RunOrderCard.vue";
 import KitCard from "../components/KitCard.vue";
+import KitPreviewGallery from "../components/KitPreviewGallery.vue";
 import ActionBar from "../components/ActionBar.vue";
 import { actionToast } from "../components/actionResult.js";
 import { printSummaryView } from "../stores/printSummary.js";
@@ -34,6 +35,23 @@ const returnKits = computed(() => checks.selectedKits.map((kit) => {
   const summary = kits.summaryOf(kit.main_id);
   return { ...kit, incomplete: Boolean(summary?.incomplete), present: summary?.present ?? null, missing_ids: summary?.missing_ids || [] };
 }));
+// Галерея превью одиночных заказов: колесо листает макеты, на краю — соседний заказ страницы.
+const orderGallery = ref(null);
+const galleryOrders = computed(() => checks.filteredOrders.map((order) => ({ main_id: orderIdentity(order), size: 1 })));
+function openOrderPreview(order, preview, trigger) {
+  orderGallery.value = { initial: { order, preview }, trigger, mainId: orderIdentity(order) };
+}
+function loadGalleryOrders(id) {
+  const found = checks.filteredOrders.find((order) => orderIdentity(order) === id);
+  return found ? [found] : (orderGallery.value && orderGallery.value.mainId === id ? [orderGallery.value.initial.order] : []);
+}
+watch(() => checks.activeRun?.id, () => { orderGallery.value = null; });
+async function closeOrderPreview() {
+  const trigger = orderGallery.value?.trigger;
+  orderGallery.value = null;
+  await nextTick();
+  if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+}
 const visibleKits = computed(() => (checks.page === 1 ? kits.visibleSummaries : []));
 function flash(message) {
   toast.value = message;
@@ -173,7 +191,7 @@ onBeforeUnmount(() => {
         <KitCard v-for="summary in visibleKits" :key="summary.main_id" :summary="summary" :run-id="checks.activeRun.id" :reasons="checks.config?.return_reasons || []" @kit-action="kitAction" />
       </section>
       <section v-if="checks.filteredOrders.length" class="order-grid">
-        <RunOrderCard v-for="order in checks.filteredOrders" :key="orderIdentity(order)" :order="order" :run-id="checks.activeRun.id" :reasons="checks.config?.return_reasons || []" />
+        <RunOrderCard v-for="order in checks.filteredOrders" :key="orderIdentity(order)" :order="order" :run-id="checks.activeRun.id" :reasons="checks.config?.return_reasons || []" :open-kit-preview="openOrderPreview" />
       </section>
       <section v-else-if="!visibleKits.length" class="empty-state surface"><div>⌁</div><h2>{{ checks.pageInfo.counts.all ? "Ничего не найдено" : "Заказы появятся здесь" }}</h2><p>{{ checks.pageInfo.counts.all ? "Измените фильтр или поисковый запрос." : "Первые карточки появятся ещё до завершения проверки." }}</p></section>
       <nav v-if="checks.pageInfo.total" class="orders-pagination" aria-label="Страницы заказов">
@@ -193,6 +211,15 @@ onBeforeUnmount(() => {
     <section v-else-if="!checks.loading" class="first-run surface"><div class="first-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="square" stroke-linejoin="miter"><path d="M6 9V3h12v6" /><path d="M6 18H4V10h16v8h-2" /><path d="M6 14h12v7H6z" /><path d="M17 12h.01" /></svg></div><p class="eyebrow">Можно начинать</p><h1>Проверьте первую папку с макетами</h1><p>Выберите папку и профиль печати. Имя файла должно содержать клиента и заказ, например <code>(12690-25506185)_offset-face.jpg</code>.</p><button class="button primary" @click="checks.drawerOpen = true">Начать первую проверку</button></section>
     <div v-else class="loading-page"><span class="spinner"></span> Загружаем рабочий пульт…</div>
   </main>
+  <KitPreviewGallery
+    v-if="orderGallery"
+    unit="order"
+    :initial="orderGallery.initial"
+    :main-id="orderGallery.mainId"
+    :kit-list="galleryOrders"
+    :load-orders="loadGalleryOrders"
+    @close="closeOrderPreview"
+  />
   <StartCheckPanel ref="checkPanel" :open="checks.drawerOpen" :config="checks.config" :busy="checks.loading" @close="checks.drawerOpen = false" @start="checks.start" />
   <ActionBar ref="actionBar" :kits="returnKits" :orders="checks.selectedOrders" :count="checks.selected.length" :selected-ids="checks.selected" :comments="checks.selectedReturnComments" :return-lines="checks.selectedReturnLines" :can-print="checks.canPrint" :needs-print-confirmation="checks.printNeedsConfirmation" :print-needs-build="checks.printNeedsBuild" :confirm-messages="checks.printConfirmMessages" :block-reason="checks.printBlockReason" :busy="actionBusy" :reasons="checks.config?.return_reasons || []" @clear="checks.clearSelection" @action="act" @remove-return-line="checks.removeReturnLine" @clear-return="checks.clearReturnLines" />
   <div v-if="checks.conflictPrompt" class="confirm-backdrop">

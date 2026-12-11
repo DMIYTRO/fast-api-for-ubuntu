@@ -6,7 +6,14 @@ import { fullPreviewUrl, previewSides } from "./previewSides.js";
 
 // kitList — комплекты в порядке дашборда ([{ main_id, size }]): по ним колесо мыши переходит
 // от последнего макета комплекта к следующему и обратно. mainId — комплект, из которого открыли.
-const props = defineProps({ initial: Object, loadOrders: Function, size: Number, mainId: [String, Number], kitList: { type: Array, default: () => [] } });
+// unit="order": та же галерея для одиночных заказов — «комплект» списка тогда один заказ
+// (kitList — заказы страницы, loadOrders(id) отдаёт [заказ]), «Поз.» не показывается.
+const props = defineProps({
+  initial: Object, loadOrders: Function, size: Number, mainId: [String, Number],
+  kitList: { type: Array, default: () => [] },
+  unit: { type: String, default: "kit" },
+});
+const singleOrder = computed(() => props.unit === "order");
 const emit = defineEmits(["close"]);
 
 function slideFor(order, preview) {
@@ -99,7 +106,7 @@ async function switchKit(direction) {
       return;
     }
   } catch {
-    notice.value = "Не удалось загрузить соседний комплект.";
+    notice.value = singleOrder.value ? "Не удалось загрузить соседний заказ." : "Не удалось загрузить соседний комплект.";
   } finally {
     switching.value = false;
   }
@@ -174,7 +181,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
       class="lightbox kit-preview-lightbox"
       role="dialog"
       aria-modal="true"
-      aria-label="Превью комплекта"
+      :aria-label="singleOrder ? 'Превью заказа' : 'Превью комплекта'"
       @click.self="emit('close')"
       @keydown.tab="onTab"
       @wheel="onWheel"
@@ -189,13 +196,13 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown, true));
         <button type="button" class="button secondary small" aria-label="Предыдущий макет" :aria-disabled="!canStep(-1)" @click="step(-1)">←</button>
         <div v-if="current || state !== 'ready'" class="kit-preview-caption" aria-live="polite">
           <strong v-if="current">№ {{ current.orderNumber }} · {{ current.side === "face" ? "Лицо" : "Оборот" }}</strong>
-          <small v-if="state === 'loading' || switching" role="status">Загружаем комплект…</small>
+          <small v-if="state === 'loading' || switching" role="status">{{ singleOrder ? "Загружаем заказ…" : "Загружаем комплект…" }}</small>
           <small v-else-if="state === 'error'" role="alert">
-            Не удалось загрузить комплект.
+            {{ singleOrder ? "Не удалось загрузить заказ." : "Не удалось загрузить комплект." }}
             <button type="button" class="button secondary small" @click="loadGallery">Повторить</button>
           </small>
           <small v-else-if="current">
-            <template v-if="kitList.length > 1 && kitPosition >= 0">Комплект {{ kitMain }} ({{ kitPosition + 1 }}/{{ kitList.length }}) · </template>Макет {{ index + 1 }} из {{ slides.length }}<template v-if="current.position != null"> · Поз. {{ current.position }}/{{ kitSize }}</template>
+            <template v-if="kitList.length > 1 && kitPosition >= 0">{{ singleOrder ? "Заказ" : `Комплект ${kitMain}` }} ({{ kitPosition + 1 }}/{{ kitList.length }}) · </template>Макет {{ index + 1 }} из {{ slides.length }}<template v-if="!singleOrder && current.position != null"> · Поз. {{ current.position }}/{{ kitSize }}</template>
           </small>
           <small v-if="notice" role="alert">{{ notice }}</small>
         </div>
