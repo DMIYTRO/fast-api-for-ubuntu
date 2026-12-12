@@ -332,7 +332,8 @@ class OrderWorkflowService:
             policy = stored_order_policy(order, run["options"], self.policy_settings)
             # Ложные находки 1150 (градиентные «лесенки», разрешение выше нормы по матрице)
             # снимаются по изображениям того же PDF, который проверил PitStop.
-            relief = relief_for_pdf(candidate, get_profile(direction).min_dpi, inspection)
+            profile = get_profile(direction)
+            relief = relief_for_pdf(candidate, profile.min_dpi, inspection, area_limit=profile.low_dpi_min_area_share)
             pitstop = apply_check_policy(pitstop, policy["key"], relief)
         if prebuilt is not None:
             if not readable_pdf(inspection):

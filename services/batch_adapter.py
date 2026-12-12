@@ -303,7 +303,8 @@ class BatchProcessorAdapter:
             policy = self._assign_check_policy(order)
             relief = None
             if result.pdf_path is not None:
-                relief = relief_for_pdf(result.pdf_path, get_profile(self.options.direction).min_dpi)
+                profile = get_profile(self.options.direction)
+                relief = relief_for_pdf(result.pdf_path, profile.min_dpi, area_limit=profile.low_dpi_min_area_share)
             result.pitstop = apply_check_policy(result.pitstop, policy["key"], relief)
 
     def set_order_info_listener(self, listener: Callable[[], None] | None) -> None:

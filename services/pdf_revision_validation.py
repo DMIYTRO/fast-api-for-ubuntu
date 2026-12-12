@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from config.profiles import get_profile
+from core.pdf_dpi_visibility import DPI_EPSILON, low_resolution_images, small_visible_area
 from core.pdf_inspector import PdfInspection, inspect_pdf
 
 
@@ -27,9 +28,11 @@ def validate_pdf_revision(path: Path, order: dict[str, Any], direction: str) -> 
             actual = (page.width_mm, page.height_mm)
             if not any(all(abs(a - b) <= profile.size_tolerance_mm + 1e-6 for a, b in zip(actual, target)) for target in (expected, expected[::-1])):
                 errors.append(f"PDF страница {page.page_number} имеет размер {actual[0]:.1f}x{actual[1]:.1f} мм; ожидается {expected[0]:.1f}x{expected[1]:.1f} мм")
+        low = low_resolution_images(page, profile.min_dpi)
+        exempt = small_visible_area(path, page, low, profile.low_dpi_min_area_share)
         for image in page.images:
             dpi = [value for value in (image.effective_dpi_x, image.effective_dpi_y) if value is not None and getattr(image, "counts_for_resolution", True)]
-            if dpi and min(dpi) + 1e-6 < profile.min_dpi:
+            if not exempt and dpi and min(dpi) + DPI_EPSILON < profile.min_dpi:
                 errors.append(f"PDF страница {page.page_number}: effective DPI {min(dpi):.1f}; требуется не менее {profile.min_dpi:.0f}")
             if "RGB" in (image.colorspace_name or "") and "ICCBased" not in (image.colorspace_name or ""):
                 warnings.append(f"PDF страница {page.page_number}: растровое изображение имеет RGB colorspace")

@@ -124,7 +124,7 @@ def test_real_100_ppi_image_still_fails_with_unchanged_message(tmp_path):
 
 
 def test_small_low_dpi_image_is_not_an_error(tmp_path):
-    # 200×200 pt = 33% страницы: меньше порога 50% — не ошибка.
+    # 200×200 pt = 33% страницы: меньше порога 60% — не ошибка.
     pdf = raster_pdf(tmp_path / "small.pdf", px=278, rect=(0, 0, 200, 200))
     assert dpi_errors(check_of(tmp_path, pdf)) == []
 
@@ -156,7 +156,9 @@ def test_revision_validation_skips_ramp_and_offpage(tmp_path):
         inspection = validate_pdf_revision(pdf, {"files": []}, "digital")
         assert not [e for e in inspection.errors if "effective DPI" in e], name
     low = validate_pdf_revision(raster_pdf(tmp_path / "l.pdf", px=100, rect=(0, 0, 72, 72)), {"files": []}, "digital")
-    assert any("effective DPI 100.0; требуется не менее 250" in e for e in low.errors)
+    assert not any("effective DPI" in e for e in low.errors)
+    large = validate_pdf_revision(raster_pdf(tmp_path / "big.pdf", px=100, rect=(0, 0, 300, 300)), {}, "digital")
+    assert any("effective DPI" in e for e in large.errors)
 
 
 @pytest.mark.skipif(not ORDER_FILE.is_file(), reason="production order file not available")
@@ -262,7 +264,7 @@ def test_restore_pre_policy_undoes_relief(ramp_data):
 def test_image_above_min_dpi_by_matrix_is_relieved_but_low_is_not(tmp_path):
     good, good_image = only_image(raster_pdf(tmp_path / "g.pdf", px=300, rect=(0, 0, 72, 72)))  # 300 ppi
     low, low_image = only_image(raster_pdf(tmp_path / "l.pdf", px=260, rect=(0, 0, 72, 72)))  # 260 ppi, >=250
-    bad, bad_image = only_image(raster_pdf(tmp_path / "b.pdf", px=100, rect=(0, 0, 72, 72)))
+    bad, bad_image = only_image(raster_pdf(tmp_path / "b.pdf", px=100, rect=(0, 0, 300, 300)))
     assert relief_reason(pitstop_dto([location(pdf_box_of(good_image))])["issues"][0], relief_data(good, 250.0)) == "above_min_dpi"
     assert relief_reason(pitstop_dto([location(pdf_box_of(low_image))])["issues"][0], relief_data(low, 250.0)) == "above_min_dpi"
     assert relief_reason(pitstop_dto([location(pdf_box_of(bad_image))])["issues"][0], relief_data(bad, 250.0)) is None
@@ -283,3 +285,83 @@ def test_rotated_page_is_not_matched(tmp_path):
     assert relief_data(inspect_pdf(tmp_path / "rot.pdf"), 250.0) is None
 
 
+def covered_pdf(path: Path, visible_width: float) -> Path:
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=300, height=400)
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 80), False)
+        pix.clear_with(64)
+        ref = page.insert_image(page.rect, pixmap=pix)
+        doc.xref_set_key(ref, "ColorSpace", "/DeviceRGB")
+        page.draw_rect((visible_width, 0, 300, 400), color=None, fill=(1, 1, 1))
+        doc.save(path)
+    return path
+
+
+@pytest.mark.parametrize("width,allowed", [(30, True), (177, True), (183, False), (295, False)])
+def test_visible_area_consistent_across_checks(tmp_path, width, allowed):
+    path = covered_pdf(tmp_path / "covered.pdf", width)
+    before = path.read_bytes()
+    check = check_of(tmp_path, path)
+    assert bool(dpi_errors(check)) is not allowed
+    assert any("RGB" in w for w in check.warnings)
+    revision = validate_pdf_revision(path, {}, "digital")
+    assert any("effective DPI" in e for e in revision.errors) is not allowed
+    issue = pitstop_dto([location(pdf_box_of(revision.pages[0].images[0]))])["issues"][0]
+    assert relief_reason(issue, relief_data(revision, 250)) == ("small_visible_area" if allowed else None)
+    assert path.read_bytes() == before
+
+
+def test_exact_sixty_percent_and_union_of_tiles(tmp_path):
+    path = tmp_path / "tiles.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=300, height=400)
+        pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 30, 40), False)
+        pix.clear_with(80)
+        for x in (0, 90):
+            page.insert_image((x, 0, x + 90, 400), pixmap=pix, keep_proportion=False)
+        doc.save(path)
+        page.insert_image((180, 0, 270, 400), pixmap=pix, keep_proportion=False)
+        doc.save(tmp_path / "more.pdf")
+    assert not dpi_errors(check_of(tmp_path, path))
+    assert len(dpi_errors(check_of(tmp_path, tmp_path / "more.pdf"))) == 3
+
+
+def test_unavailable_renderer_keeps_error(tmp_path, monkeypatch):
+    path = covered_pdf(tmp_path / "covered.pdf", 15)
+
+    def fail(*args, **kwargs):
+        raise OSError("unavailable")
+
+    monkeypatch.setattr("core.pdf_dpi_visibility.subprocess.run", fail)
+    assert dpi_errors(check_of(tmp_path, path))
+
+
+@pytest.mark.parametrize("width,allowed", [(10, True), (90, False)])
+def test_soft_mask_visibility(tmp_path, width, allowed):
+    path = tmp_path / "masked.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=300, height=400)
+        rgba = bytes([0, 0, 0, 255]) * width + bytes(4 * (100 - width))
+        pix = pymupdf.Pixmap(pymupdf.csRGB, 100, 100, rgba * 100, True)
+        page.insert_image(page.rect, stream=pix.tobytes("png"), keep_proportion=False)
+        doc.save(path)
+    assert bool(dpi_errors(check_of(tmp_path, path))) is not allowed
+
+
+def test_small_image_with_different_cropbox(tmp_path):
+    source = raster_pdf(tmp_path / "source.pdf", px=50, rect=(60, 60, 132, 132))
+    path = tmp_path / "cropped.pdf"
+    with pymupdf.open(source) as doc:
+        doc[0].set_cropbox(pymupdf.Rect(50, 50, 250, 350))
+        doc.save(path)
+    assert not dpi_errors(check_of(tmp_path, path))
+
+
+def test_clip_path_reduces_visible_footprint(tmp_path):
+    source = raster_pdf(tmp_path / "source.pdf", px=50, rect=(0, 0, 300, 300))
+    path = tmp_path / "clipped.pdf"
+    with pymupdf.open(source) as doc:
+        stream = doc[0].get_contents()[0]
+        doc.update_stream(stream, b"q 0 0 50 400 re W n\n" + doc.xref_stream(stream) + b"\nQ")
+        doc.save(path)
+    assert not dpi_errors(check_of(tmp_path, path))

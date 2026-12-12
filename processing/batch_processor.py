@@ -19,7 +19,8 @@ if TYPE_CHECKING:  # services.__init__ imports this module; avoid a cycle
 
 from core import stage_timing
 from core.inspector import inspect_file, inspect_raster
-from core.pdf_inspector import MAX_SUPPORTED_PAGES, inspect_pdf, pages_text, union_area_share
+from core.pdf_dpi_visibility import DPI_EPSILON, low_resolution_images, small_visible_area
+from core.pdf_inspector import MAX_SUPPORTED_PAGES, inspect_pdf, pages_text
 from core.pdf_exporter import convert_image_to_pdf
 from core.preview_cache import preview_extension
 from core.preview_generator import generate_preview
@@ -93,9 +94,6 @@ CANCELLED_ORDER_MESSAGE = "заказ отменён клиентом в Сбо�
 DUPLICATE_NAME_ERROR_PREFIX = "файл с таким же именем"
 SUPPORTED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".pdf"}
 REJECTED_EXTENSIONS = {".psd", ".bmp", ".heic", ".heif"}
-# PDF point / pixel arithmetic can undershoot an exact boundary by several
-# millionths (e.g. 249.9999957 for a nominal 250 DPI image).
-DPI_EPSILON = 0.01
 
 
 # --- Классификация проверок файла: геометрия или содержимое --------------------------
@@ -890,24 +888,10 @@ class BatchProcessor:
                     scopes,
                 )
 
-            # Низкое разрешение — ошибка, только если такие растры вместе занимают заметную
-            # часть страницы: мелкие встроенные картинки дают ложные срабатывания, а растр
-            # на всю страницу блокируется всегда (рамка — верхняя оценка площади).
-            low_images = [
-                image for image in page.images
-                if (dpis := [
-                    dpi for dpi in (image.effective_dpi_x, image.effective_dpi_y)
-                    if dpi is not None and getattr(image, "counts_for_resolution", True)
-                ]) and min(dpis) + DPI_EPSILON < self.min_dpi
-            ]
-            try:
-                low_share = (
-                    union_area_share([image.bbox for image in low_images], tuple(page.mediabox))
-                    if low_images else 0.0
-                )
-            except (AttributeError, TypeError, ValueError):
-                low_share = 1.0  # площадь неизвестна — блокируем, как раньше
-            low_is_error = low_share >= self.profile.low_dpi_min_area_share
+            low_images = low_resolution_images(page, self.min_dpi)
+            low_is_error = SCOPE_CONTENT in scopes and not small_visible_area(
+                check.input_path, page, low_images, self.profile.low_dpi_min_area_share,
+            )
             for image in page.images:
                 dpi_values = [
                     dpi for dpi in (image.effective_dpi_x, image.effective_dpi_y)
