@@ -1,0 +1,128 @@
+import shutil
+
+import pikepdf as pdf
+import pytest
+
+from services.callas import registration_black as reg
+from services.order_journal import _file_auto_entries
+
+
+def artwork(path, width=0.4, ink="All", paint="S", tag="QITE_regmark", transform=""):
+    with pdf.new() as doc:
+        page = doc.add_blank_page()
+        page.Resources.ColorSpace = pdf.Dictionary(
+            Ink=pdf.Array([pdf.Name.Separation, pdf.Name("/" + ink), pdf.Name.DeviceCMYK,
+                           pdf.Dictionary(FunctionType=2, Domain=[0, 1], C0=[0]*4, C1=[1]*4, N=1)])
+        )
+        page.Contents = doc.make_stream((
+            f"/{tag} BMC q {transform} {width*72/25.4:.8f} w /Ink CS 1 SCN "
+            f"0 1 m 10 1 l {paint} Q EMC\n"
+            "q /Ink cs 1 scn 0 0 40 40 re f Q"
+        ).encode())
+        doc.save(path)
+
+
+def reference(self, source, target, label):
+    with pdf.open(source) as doc:
+        page = doc.pages[0]
+        page.Contents = doc.make_stream(page.Contents.read_bytes().replace(
+            b"/Ink CS 1 SCN", b"/GS2 gs 0 0 0 1 K").replace(b"/Ink cs 1 scn", b"0 0 0 1 k"))
+        doc.save(target)
+    return {}
+
+
+@pytest.mark.parametrize("width", [0.1, 0.4, 0.6])
+def test_transfer_only_stroke(tmp_path, monkeypatch, width):
+    path = tmp_path / "combined.pdf"
+    artwork(path, width)
+    monkeypatch.setattr(reg.CallasRgbToCmykConverter, "__call__", reference)
+    actions = reg.correct_registration(path, object(), "test")
+    assert actions[0]["status"] == "applied"
+    assert actions[0]["widths_mm"] == [width]
+    with pdf.open(path) as doc:
+        content = doc.pages[0].Contents.read_bytes()
+        assert b"0 0 0 1 K" in content and b"/Ink cs" in content and b"gs" not in content
+    assert reg.correct_registration(path, object(), "test") == []
+    entry, = _file_auto_entries({"files": [{"processing_actions": actions}]}, None)
+    assert entry["outcome"] == "applied" and entry["count"] == 1
+
+
+@pytest.mark.parametrize("options", [
+    {"width": 0.099}, {"width": 0.601}, {"ink": "Pantone"}, {"ink": "Registered"},
+    {"paint": "B"}, {"paint": "f"}, {"tag": "Artwork"}, {"transform": "2 0 0 2 0 0 cm"},
+])
+def test_skip_unconfirmed_marks(tmp_path, monkeypatch, options):
+    path = tmp_path / "combined.pdf"
+    artwork(path, **options)
+    before = path.read_bytes()
+    monkeypatch.setattr(reg.CallasRgbToCmykConverter, "__call__", lambda *a: pytest.fail())
+    assert reg.correct_registration(path, object(), "test") == []
+    assert path.read_bytes() == before
+
+
+def test_reject_unconverted_output(tmp_path, monkeypatch):
+    path = tmp_path / "combined.pdf"
+    artwork(path)
+    before = path.read_bytes()
+
+    def unchanged(self, source, target, label):
+        shutil.copyfile(source, target)
+        return {}
+
+    monkeypatch.setattr(reg.CallasRgbToCmykConverter, "__call__", unchanged)
+    actions = reg.correct_registration(path, object(), "test")
+    assert actions[0]["status"] == "failed"
+    assert path.read_bytes() == before
+    entry, = _file_auto_entries({"files": [{"processing_actions": actions}]}, None)
+    assert entry["kind"] == "issue"
+
+
+@pytest.mark.parametrize("status", ["applied", "failed"])
+def test_history_counts(status):
+    from services.order_journal import build_order_journal
+
+    action = {"kind": "registration_stroke_to_k", "status": status, "count": 12,
+              "page": 1, "widths_mm": [0.40001]}
+    order = {"files": [{"processing_actions": [action]}]}
+    journal = build_order_journal(order)
+    assert journal["summary"]["auto_changes"] == int(status == "applied")
+    assert journal["summary"]["resolved_issues"] == int(status == "applied")
+    assert journal["summary"]["issues"] == int(status == "failed")
+    assert "0,4 мм" in journal["entries"][0]["detail"]
+
+
+def test_production_build_records_only_published_marks(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from processing.batch_processor import BatchProcessor
+
+    original = tmp_path / "original.pdf"
+    artwork(original)
+    before = original.read_bytes()
+    item = SimpleNamespace(pdf_pages=(1,), processing_actions=[])
+    order = SimpleNamespace(order_id="26378201")
+    processor = BatchProcessor(tmp_path, tmp_path / "PDF", callas_client=object(),
+                               pdf_merger=lambda pages, target, label: shutil.copyfile(original, target))
+    monkeypatch.setattr(reg.CallasRgbToCmykConverter, "__call__", reference)
+    monkeypatch.setattr(processor, "_build_page_refs", lambda files: [SimpleNamespace(source=item)])
+    monkeypatch.setattr(processor, "_prepare_page_pdfs", lambda refs, folder: [original])
+    observed = []
+
+    def check(path, order):
+        with pdf.open(path) as doc:
+            observed.append(b"0 0 0 1 K" in doc.pages[0].Contents.read_bytes())
+
+    monkeypatch.setattr(processor, "_check_prepress", check)
+    output = tmp_path / "finished.pdf"
+
+    def reject(*args):
+        raise ValueError("validation failed")
+
+    monkeypatch.setattr(processor, "_validate_created_pdf", reject)
+    with pytest.raises(ValueError, match="validation failed"):
+        processor._build_production_pdf(order, [item], output)
+    assert not output.exists() and not item.processing_actions
+    monkeypatch.setattr(processor, "_validate_created_pdf", lambda *args: None)
+    processor._build_production_pdf(order, [item], output)
+    assert observed == [True, True]
+    assert item.processing_actions[0]["status"] == "applied"
+    assert output.exists() and original.read_bytes() == before

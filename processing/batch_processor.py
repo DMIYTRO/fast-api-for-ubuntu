@@ -1748,6 +1748,12 @@ class BatchProcessor:
             temporary_output = Path(temporary_dir) / "combined.pdf"
             with stage_timing.stage("merge"):
                 self._merge_page_pdfs(page_pdfs, temporary_output, order)
+            actions = []
+            if self.callas_client is not None and any(item.pdf_pages for item in ordered_files):
+                from services.callas.registration_black import correct_registration
+
+                with stage_timing.stage("registration_black"):
+                    actions = correct_registration(temporary_output, self.callas_client, order.order_id)
             with stage_timing.stage("rgb_to_cmyk"):
                 self._convert_rgb_to_cmyk(temporary_output, order)
             with stage_timing.stage("prepress_total"):
@@ -1759,6 +1765,8 @@ class BatchProcessor:
                     Path(temporary_dir) / "validation",
                 )
             temporary_output.replace(output_path)
+            for action in actions:
+                page_refs[action["page"] - 1].source.processing_actions.append(action)
 
     def _sweep_temp_dirs(self, root: Path) -> None:
         """Убрать брошенные временные папки (старше часа) в ``root`` — раз за процессор."""

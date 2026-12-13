@@ -599,6 +599,18 @@ def _color_entries(state: Mapping[str, Any], at: str | None) -> list[dict[str, A
 
 def _action_entry(file: str | None, action: Mapping[str, Any], source: str, at: str | None) -> dict[str, Any] | None:
     kind = str(action.get("kind") or "")
+    if kind == "registration_stroke_to_k":
+        applied = action.get("status") == "applied"
+        widths = ", ".join(f"{w:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+                           for w in action.get("widths_mm", []))
+        page = action.get("page")
+        return _entry(
+            KIND_AUTO if applied else KIND_ISSUE, f"registration:stroke:{page}", "callas",
+            "Метки All перекрашены в 100K" if applied else "Не удалось перекрасить метки All",
+            detail=f"Линий: {action.get('count')}, толщина {widths} мм",
+            file=file, pages=[page], count=action.get("count"), at=at,
+            outcome="applied" if applied else "failed", data=dict(action),
+        )
     if kind == "strip_icc":
         return _entry(KIND_AUTO, "auto:strip_icc", "local", "ICC-профиль растра CMYK удалён при сборке PDF",
                       file=file, at=at)
@@ -1176,6 +1188,16 @@ def build_order_journal(
         *revision_snapshots,
         (order, None),
     ])
+    for entry in auto:
+        if entry["kind"] == KIND_ISSUE:
+            issues.append(entry)
+        elif entry["code"].startswith("registration:stroke:"):
+            issues.append({
+                **entry, "kind": KIND_ISSUE, "code": "found:" + entry["code"],
+                "title": "Обнаружены метки в регистрационном цвете All",
+                "outcome": "resolved", "data": {**entry["data"], "resolved": True},
+            })
+    auto = [entry for entry in auto if entry["kind"] != KIND_ISSUE]
     operator = _guard("operator_changes", lambda: _operator_changes(order, normalized, revisions))
     decisions = _guard("decisions", lambda: _decisions(actions, normalized))
 
