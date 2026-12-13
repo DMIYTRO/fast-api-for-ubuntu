@@ -7,7 +7,8 @@ from typing import Any
 
 from config.profiles import get_profile
 from core.pdf_dpi_visibility import DPI_EPSILON, low_resolution_images, small_visible_area
-from core.pdf_inspector import PdfInspection, inspect_pdf
+from core.pdf_inspector import PdfInspection
+from core.pdf_worker import inspect_pdf
 
 
 def validate_pdf_revision(path: Path, order: dict[str, Any], direction: str) -> PdfInspection:

@@ -433,6 +433,10 @@ class Settings:
     storage_cleanup_interval_seconds: float = 6 * 60 * 60
     # Дополнительные входные папки (прошлые запуски с другим input_dir); input_dir — всегда.
     storage_cleanup_extra_roots: tuple[Path, ...] = ()
+    # Монитор задержек event loop (server/loop_monitor.py): предупреждение loop.lag.
+    loop_monitor_enabled: bool = True
+    loop_monitor_interval_seconds: float = 0.25
+    loop_lag_warn_seconds: float = 0.5
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -750,6 +754,13 @@ class Settings:
             ),
             auto_fetch_enabled=_env_bool("IMAGE_MAGIC_AUTO_FETCH_ENABLED", True),
             storage_cleanup_enabled=_env_bool("IMAGE_MAGIC_STORAGE_CLEANUP_ENABLED", True),
+            loop_monitor_enabled=_env_bool("IMAGE_MAGIC_LOOP_MONITOR_ENABLED", True),
+            loop_monitor_interval_seconds=_env_float(
+                "IMAGE_MAGIC_LOOP_MONITOR_INTERVAL_SECONDS", 0.25, minimum=0.05, maximum=60.0
+            ),
+            loop_lag_warn_seconds=_env_float(
+                "IMAGE_MAGIC_LOOP_LAG_WARN_SECONDS", 0.5, minimum=0.05, maximum=600.0
+            ),
             storage_retention_days=_env_float(
                 "IMAGE_MAGIC_STORAGE_RETENTION_DAYS", 14.0, minimum=1.0, maximum=3650.0
             ),

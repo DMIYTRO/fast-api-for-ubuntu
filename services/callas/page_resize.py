@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.pdf_inspector import inspect_pdf
+from core.pdf_worker import inspect_pdf
 from config.profiles import SIZE_NOISE_MM
 from processing.pdf_resize_policy import (
     METHOD_REVEAL,

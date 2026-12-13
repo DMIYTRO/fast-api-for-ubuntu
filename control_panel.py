@@ -97,6 +97,7 @@ from core.preview_cache import full_preview_cache_path, preview_media_type, prev
 from services.repository import InMemoryRunRepository, RunRepository
 from services.event_retention import run_event_retention
 from services.callas.temp_sweep import run_orphan_snapshot_sweep
+from server.loop_monitor import start_loop_monitor
 from services.storage_cleanup import ensure_file_log as ensure_cleanup_log, run_storage_cleanup
 
 try:
@@ -1357,10 +1358,13 @@ def create_app(
             run_orphan_snapshot_sweep(retention_stop),
             name="image-magic-callas-snapshot-sweep",
         )
+        loop_monitor = start_loop_monitor(settings)
         try:
             yield
         finally:
             logger.info("application.stopping")
+            if loop_monitor is not None:
+                await loop_monitor.stop()
             retention_stop.set()
             await snapshot_sweep_task
             if retention_task is not None:
@@ -1380,6 +1384,9 @@ def create_app(
             if callable(getattr(fetch_service, "cancel", None)) and fetch_service.cancel():
                 await asyncio.to_thread(fetch_service.wait, 15)
             coordinator.shutdown(timeout=None)
+            from core.pdf_worker import shutdown_pool as shutdown_pdf_pool
+
+            shutdown_pdf_pool()  # процессы разбора PDF (PyMuPDF вне GIL сервера)
             database.dispose()
             logger.info("application.stopped")
 

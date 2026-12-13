@@ -20,7 +20,8 @@ if TYPE_CHECKING:  # services.__init__ imports this module; avoid a cycle
 from core import stage_timing
 from core.inspector import inspect_file, inspect_raster
 from core.pdf_dpi_visibility import DPI_EPSILON, low_resolution_images, small_visible_area
-from core.pdf_inspector import MAX_SUPPORTED_PAGES, inspect_pdf, pages_text
+from core.pdf_inspector import MAX_SUPPORTED_PAGES, pages_text
+from core.pdf_worker import inspect_pdf
 from core.pdf_exporter import convert_image_to_pdf
 from core.preview_cache import preview_extension
 from core.preview_generator import generate_preview

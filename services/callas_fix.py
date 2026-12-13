@@ -419,7 +419,7 @@ class CallasFixService:
     @staticmethod
     def _require_no_rgb(pdf: Path, reason: str = "") -> None:
         """Перед планом с ``requires_cmyk`` RGB уже должен быть переведён в CMYK (причина — ``reason``)."""
-        from core.pdf_inspector import find_rgb_pages
+        from core.pdf_worker import find_rgb_pages
 
         try:
             pages = find_rgb_pages(pdf)
@@ -442,7 +442,7 @@ class CallasFixService:
         Тот же путь, что у автоконвертации итогового PDF (``convert_rgb_to_cmyk``): результат
         принимается, только если RGB не осталось и число страниц не изменилось.
         """
-        from core.pdf_inspector import find_rgb_pages
+        from core.pdf_worker import find_rgb_pages
         from services.callas.color_conversion import STATUS_CONVERTED, convert_rgb_to_cmyk
 
         try:

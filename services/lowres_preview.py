@@ -39,7 +39,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
-from core.pdf_inspector import POINTS_PER_INCH, MM_PER_INCH, inspect_pdf
+from core.pdf_inspector import POINTS_PER_INCH, MM_PER_INCH
+from core.pdf_worker import inspect_pdf
 from core.preview_cache import jpeg_output_arguments
 from core.share_tempdir import share_temp_dir
 from core.tool_runner import run_command

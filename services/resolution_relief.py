@@ -131,7 +131,7 @@ def relief_for_pdf(
     """``relief_data`` для PDF, который проверил PitStop; ошибка чтения — без послаблений."""
     try:
         if inspection is None:
-            from core.pdf_inspector import inspect_pdf
+            from core.pdf_worker import inspect_pdf
 
             inspection = inspect_pdf(path)
         return relief_data(inspection, min_dpi, area_limit)

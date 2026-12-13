@@ -28,7 +28,7 @@ from typing import Any, Callable
 
 import pymupdf
 
-from core.pdf_inspector import find_icc_pages, find_rgb_pages, scan_color_profiles
+from core.pdf_worker import find_icc_pages, find_rgb_pages, scan_color_profiles
 from server.settings import DEFAULT_RGB_TO_CMYK_PROFILE
 from services.callas.analysis import run_analysis
 from services.callas.client import deterministic_job_id

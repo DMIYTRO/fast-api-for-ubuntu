@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.pdf_inspector import inspect_pdf
+from core.pdf_worker import inspect_pdf
 from processing.pdf_resize_policy import QUICKFIX_VARIABLE, quickfix_variable
 from server.settings import DEFAULT_PDF_RESIZE_PROFILE
 from services.callas.client import deterministic_job_id
