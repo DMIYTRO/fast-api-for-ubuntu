@@ -28,6 +28,7 @@ from server.models import (
 )
 from server.models import RunEvent as SqlRunEvent
 
+from .domain import PENDING_ORDER_STATUSES
 from .kit_groups import suggestions_of
 from .repository import (
     ENVELOPE_DEFER,
@@ -374,8 +375,13 @@ class SqlRunRepository:
         search: str, active_only: bool = True,
         exclude_ids: Iterable[str] | None = None,
         only_ids: Iterable[str] | None = None,
+        settled_only: bool = False,
     ) -> dict[str, Any] | None:
         """One page of orders plus status ``counts``.
+
+        ``settled_only`` leaves orders still in processing (``PENDING_ORDER_STATUSES``)
+        out of ``items``/``total``/``counts``; ``pending_count`` and ``orders_total``
+        are always returned (over the same active/search base).
 
         ``exclude_ids`` (aggregate ids, e.g. orders shown in kit cards) are left out of
         ``items``/``total`` but still counted in ``counts``; ``only_ids`` restricts the
@@ -405,6 +411,16 @@ class SqlRunRepository:
                 .where(*base).group_by(OrderResult.status)
             ).all()
             status_counts = dict(grouped)
+            orders_total = sum(status_counts.values())
+            pending_count = sum(status_counts.get(value, 0) for value in PENDING_ORDER_STATUSES)
+            if status_counts.get(None):
+                pending_count += status_counts[None]
+            if settled_only:
+                status_counts = {
+                    key: value for key, value in status_counts.items()
+                    if key is not None and key not in PENDING_ORDER_STATUSES
+                }
+                base.append(OrderResult.status.notin_(tuple(PENDING_ORDER_STATUSES)))
             aliases = {
                 "passed": ("passed", "completed"),
                 "error": ("error", "failed", "technical_error"),
@@ -471,6 +487,8 @@ class SqlRunRepository:
                 "total": total,
                 "total_pages": max(1, (total + page_size - 1) // page_size),
                 "counts": counts,
+                "pending_count": pending_count,
+                "orders_total": orders_total,
             }
 
     def list_order_summaries(self, run_id: str) -> list[dict[str, Any]] | None:

@@ -104,3 +104,8 @@ input,select,textarea{width:100%;border:1px solid var(--line-strong);border-radi
 .auto-fetch-interval{align-self:center;display:inline-flex;align-items:center;gap:3px;margin-right:4px;font-size:11px;color:#c9d2e6}.auto-fetch-interval input{width:44px;height:26px;padding:0 4px;border-radius:6px;border:1px solid rgba(255,255,255,.2);background:transparent;color:inherit;font-size:12px;text-align:right}
 @media(max-width:960px){.auto-fetch-status{display:none}}
 @media(max-width:720px){.header-actions .button.auto-fetch-button{display:inline-block}}
+
+/* «В обработке: N из M» во время проверки (карточки только обработанных заказов). */
+.pending-counter { margin: 8px 0; padding: 6px 12px; border-radius: 8px; background: var(--surface-muted, #f2f4f7); color: var(--text-muted, #475467); font-size: 14px; }
+.pending-counter span { opacity: .75; }
+.kit-indicator.kit-pending { background: #fff4e5; color: #9a5b00; }

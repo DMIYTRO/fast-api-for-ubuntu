@@ -428,7 +428,7 @@ def _final_page_size(item: FileCheck, page) -> tuple[float, float]:
 def _pdf_page_sizes_mm(pdf_path: Path, expected_pages: int) -> list[tuple[float, float]] | None:
     """Размеры страниц итогового PDF по боксам (как у исходника); ``None`` — не прочитан."""
     try:
-        inspection = inspect_pdf(pdf_path)
+        inspection = inspect_pdf(pdf_path, scope="geometry")
     except Exception:  # noqa: BLE001 — тогда размер берётся из контрольного рендера
         logger.warning("pdf.final_size_inspect_failed pdf=%s", Path(pdf_path).name, exc_info=True)
         return None

@@ -16,7 +16,15 @@ const sendableStatuses = ["passed", "warning", "completed"];
 let searchDebounceTimer;
 let ordersRequestSequence = 0;
 let orderEventRevision = 0;
-let orderPageRefreshTimer;
+let orderPageRefreshTimer = null;
+// Во время проверки страница заказов перечитывается по событиям SSE не чаще раза в секунду
+// (троттлинг: первое событие ставит таймер, следующие в пределах секунды к нему присоединяются).
+export const ORDER_PAGE_REFRESH_MS = 1000;
+// Заказ ещё в обработке (services/domain.py PENDING_ORDER_STATUSES): во время проверки
+// карточкой не показывается, только в счётчике «В обработке: N из M».
+export const pendingStatuses = ["detected", "processing", "correction_confirmed", "correction_rejected"];
+export const isPendingOrder = (order) => pendingStatuses.includes(order?.status || "detected");
+export const runIsActive = (status) => ["queued", "running", "waiting_confirmation", "cancelling"].includes(status);
 
 export const matchesStatusFilter = (order, filter) => {
   const status = order?.status || "detected";
@@ -100,7 +108,7 @@ export const useChecksStore = defineStore("checks", {
   state: () => ({
     runs: [], activeRun: null, fileProgress: createRunFileProgress(), orders: [], config: null, loading: false, error: "",
     connection: "closed", selected: [], selectedOrderSnapshots: {}, selectionEpoch: 0, filter: localStorage.getItem("im-filter") || "passed",
-    search: "", page: 1, pageSize: 10, pageInfo: { total: 0, total_pages: 1, counts: {} },
+    search: "", page: 1, pageSize: 10, pageInfo: { total: 0, total_pages: 1, counts: {}, pending: 0, ordersTotal: 0, settledOnly: false },
     runSelectionSequence: 0, runResyncSequence: 0,
     runKits: {}, runKitsLoadedAt: {},
     events: [], drawerOpen: false, stopEvents: null, actionResults: {}, returnComments: {}, returnDesign: {}, conflictPrompt: null,
@@ -110,14 +118,25 @@ export const useChecksStore = defineStore("checks", {
     lastPrintSummary: null,
   }),
   getters: {
+    // Идёт проверка: грузятся и показываются только обработанные заказы.
+    settledOnly: (state) => runIsActive(state.activeRun?.status),
+    // «В обработке: N из M» — null, когда проверка не идёт или всё обработано.
+    pendingCounter(state) {
+      if (!runIsActive(state.activeRun?.status) || !state.pageInfo.settledOnly) return null;
+      const pending = Number(state.pageInfo.pending || 0);
+      if (!pending) return null;
+      return { pending, total: Number(state.pageInfo.ordersTotal || 0), label: `В обработке: ${pending} из ${Number(state.pageInfo.ordersTotal || 0)}` };
+    },
     filteredOrders(state) {
       const query = state.search.trim().toLowerCase();
       // Заказы карточек комплектов: сервер может не исключить их, пока состав комплекта
       // ещё не узнан без Sborka (exclude_kits работает по кэшу).
       const grouped = useKitsStore().groupedSet;
+      const settledOnly = runIsActive(state.activeRun?.status);
       return state.orders.filter((order) => {
         const status = order.status || "detected";
         if (terminalStatuses.includes(status)) return false;
+        if (settledOnly && isPendingOrder(order)) return false;
         if (order.aggregate_id != null && grouped.has(String(order.aggregate_id))) return false;
         const filterOk = matchesStatusFilter(order, state.filter);
         const text = [order.order_id, order.id, order.customer_id, ...(order.files || []).map((file) => file.filename)].join(" ").toLowerCase();
@@ -199,12 +218,16 @@ export const useChecksStore = defineStore("checks", {
       const selectionSequence = this.runSelectionSequence;
       const requestSequence = ++ordersRequestSequence;
       const eventRevision = orderEventRevision;
-      const result = await api.orders(runId, {
+      const settledOnly = runIsActive(this.activeRun.status);
+      const params = {
         page, page_size: this.pageSize, status: this.filter,
         search: this.search.trim(), active_only: true,
         // Заказы комплектов (≥ 2 в запуске) показываются головными карточками KitCard.
         exclude_kits: true,
-      });
+      };
+      // Идёт проверка: заказы в обработке не грузятся, сервер отдаёт только их число.
+      if (settledOnly) params.settled_only = true;
+      const result = await api.orders(runId, params);
       if (selectionSequence !== this.runSelectionSequence || requestSequence !== ordersRequestSequence || eventRevision !== orderEventRevision || String(this.activeRun?.id) !== String(runId)) return;
       const totalPages = result.total_pages || 1;
       if (page > totalPages) return this.loadOrders(totalPages);
@@ -212,7 +235,12 @@ export const useChecksStore = defineStore("checks", {
       this.orders = decorateOrders(result, runId);
       this._applyKits(runId);
       this.loadKits(runId).catch(() => {});
-      this.pageInfo = { total: result.total || 0, total_pages: result.total_pages || 1, counts: result.counts || {} };
+      this.pageInfo = {
+        total: result.total || 0, total_pages: result.total_pages || 1, counts: result.counts || {},
+        pending: settledOnly ? Number(result.pending_count || 0) : 0,
+        ordersTotal: Number(result.orders_total ?? result.counts?.all ?? 0),
+        settledOnly,
+      };
       useKitsStore().ensureRun(runId);
       for (const order of this.orders) {
         const id = orderIdentity(order);
@@ -290,6 +318,8 @@ export const useChecksStore = defineStore("checks", {
       if (selectionSequence !== this.runSelectionSequence || resyncSequence !== this.runResyncSequence || String(this.activeRun?.id) !== String(id)) return;
       this.activeRun = run;
       await this.loadOrders(this.page);
+      // Проверка завершилась: комплекты, скрытые как «в обработке», показываются.
+      if (!runIsActive(run.status)) useKitsStore().scheduleRefresh(0);
     },
     // Комплекты Sborka запуска (GET /api/checks/{id}/kits): значок и предупреждение при
     // возврате, в том числе для старых проверок и проверок без главного заказа.
@@ -392,7 +422,9 @@ export const useChecksStore = defineStore("checks", {
           const terminal = terminalStatuses.includes(status);
           const query = this.search.trim().toLowerCase();
           const text = [orderData.order_id, orderData.id, orderData.customer_id, ...(orderData.files || []).map((file) => file.filename)].join(" ").toLowerCase();
-          const matchesPage = !terminal && matchesStatusFilter(orderData, this.filter) && (!query || text.includes(query));
+          // Во время проверки заказ в обработке карточкой не появляется (только счётчик).
+          const hidden = terminal || (runIsActive(this.activeRun?.status) && isPendingOrder(orderData));
+          const matchesPage = !hidden && matchesStatusFilter(orderData, this.filter) && (!query || text.includes(query));
           // Заказ комплекта живёт в карточке комплекта, а не в общем списке.
           const inKit = orderData.aggregate_id != null && kits.groupedSet.has(String(orderData.aggregate_id));
           if (matchesPage && this.page === 1 && !inKit) {
@@ -431,14 +463,22 @@ export const useChecksStore = defineStore("checks", {
         }
       }
       if (event.order || event.status) {
-        clearTimeout(orderPageRefreshTimer);
-        orderPageRefreshTimer = setTimeout(() => this.loadOrders(this.page).catch(() => {}), 600);
+        this.scheduleOrdersRefresh();
       }
       if (["run.completed", "run.failed", "run.cancelled"].includes(event.type)) {
         this.stopEvents?.();
         this.connection = "closed";
         this.resync().catch(() => {});
       }
+    },
+    // Не чаще раза в ORDER_PAGE_REFRESH_MS, и не позже чем через него после события
+    // (прежний дебаунс 600 мс при непрерывном потоке событий откладывал перечитывание).
+    scheduleOrdersRefresh() {
+      if (orderPageRefreshTimer) return;
+      orderPageRefreshTimer = setTimeout(() => {
+        orderPageRefreshTimer = null;
+        this.loadOrders(this.page).catch(() => {});
+      }, ORDER_PAGE_REFRESH_MS);
     },
     async start(options) {
       this.loading = true;

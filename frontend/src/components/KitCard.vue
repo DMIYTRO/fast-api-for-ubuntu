@@ -43,6 +43,11 @@ const indicatorTitle = computed(() => `В проверке ${present.value} из
 const missingIds = computed(() => (kit.value.missing_ids || []).map(String));
 const missingTitle = computed(() => `Нет в этой проверке: ${missingIds.value.join(", ") || "—"}`);
 const counts = computed(() => kit.value.counts || {});
+// Заказы комплекта, ещё не обработанные (только во время проверки, kit-groups?settled_only).
+const pendingCount = computed(() => Number(kit.value.pending) || 0);
+const printTitle = computed(() => (pendingCount.value
+  ? `В комплекте ${pendingCount.value} в обработке: комплект уходит в печать только целиком, дождитесь окончания проверки`
+  : printableCount.value ? "Отправить в печать зелёные и жёлтые заказы комплекта" : "В комплекте нет заказов, готовых к печати"));
 const printableCount = computed(() => ["passed", "completed", "warning"].reduce((sum, key) => sum + (Number(counts.value[key]) || 0), 0));
 const handedOff = computed(() => (Number(counts.value.accepted_for_print) || 0) + (Number(counts.value.returned_for_rework) || 0));
 const statusClass = computed(() => `status-${kit.value.status || "detected"}`);
@@ -161,13 +166,14 @@ function togglePageSelection() {
       <div class="order-meta kit-meta">
         <button v-if="kit.incomplete" type="button" class="kit-indicator kit-indicator-short" :title="indicatorTitle" :aria-label="indicatorTitle" :aria-expanded="showMissing" @click="showMissing = !showMissing">Комплект {{ present }}/{{ size }}</button>
         <span v-else class="kit-indicator" :title="indicatorTitle" :aria-label="indicatorTitle">Комплект {{ present }}/{{ size }}</span>
+        <span v-if="pendingCount" class="kit-indicator kit-pending" role="status" :title="`Заказов комплекта ещё в обработке: ${pendingCount}`">в обработке {{ pendingCount }}</span>
         <span v-if="kit.format">Формат <b>{{ kit.format }}</b></span>
         <span>В проверке <b>{{ kit.present ?? active }}</b></span>
         <span v-if="handedOff">Решено <b>{{ handedOff }}</b></span>
       </div>
       <div class="order-head-actions">
         <button type="button" class="button danger small" @click="emit('kit-action', 'reject', main)">Вернуть комплект</button>
-        <button type="button" class="button success small" :disabled="!printableCount" :title="printableCount ? 'Отправить в печать зелёные и жёлтые заказы комплекта' : 'В комплекте нет заказов, готовых к печати'" @click="emit('kit-action', 'print', main)">В печать · {{ printableCount }}</button>
+        <button type="button" class="button success small" :disabled="!printableCount || pendingCount > 0" :title="printTitle" @click="emit('kit-action', 'print', main)">В печать · {{ printableCount }}</button>
         <span class="order-status" :class="statusClass">{{ kitStatusLabel(kit.status) }}</span>
       </div>
     </header>

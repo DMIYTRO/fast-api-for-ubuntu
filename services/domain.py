@@ -30,6 +30,20 @@ class OrderStatus(StrEnum):
     RETURNED_FOR_REWORK = "returned_for_rework"
 
 
+# Заказы, ещё не готовые для оператора: в очереди, на проверке или в пересчёте после
+# решения по коррекции. Во время проверки дашборд их не грузит карточками
+# (``settled_only``), а показывает счётчиком «В обработке: N из M». Всё остальное —
+# итог (passed/warning/error…), ``waiting_confirmation`` (ждёт действия оператора),
+# переданные и отменённые — «устоявшееся».
+PENDING_ORDER_STATUSES = frozenset({
+    "detected", "processing", "correction_confirmed", "correction_rejected",
+})
+
+
+def is_pending_order_status(status: object) -> bool:
+    return str(status or "detected") in PENDING_ORDER_STATUSES
+
+
 class OrderData(TypedDict, total=False):
     aggregate_id: str
     order_id: str

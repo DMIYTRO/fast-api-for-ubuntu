@@ -196,3 +196,47 @@ class KitRoutesTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SettledOnlyRouteTests(KitRoutesTests):
+    """settled_only в ручках (сохранённый запуск, SQL): заказы «в обработке» не грузятся."""
+
+    def _mark_processing(self, order_id: str) -> None:
+        from sqlalchemy import update
+
+        from server.models import OrderResult
+
+        repository = self.client.app.state.coordinator.repository
+        with repository._session_factory() as session:
+            session.execute(
+                update(OrderResult)
+                .where(OrderResult.run_id == self.run_id, OrderResult.order_id == order_id)
+                .values(status="processing")
+            )
+            session.commit()
+
+    def test_orders_settled_only(self):
+        self._mark_processing("2000")
+        body = self.client.get(self.url(
+            "/orders?page=1&page_size=10&active_only=true&settled_only=true"
+        )).json()
+        self.assertNotIn("2000", [item["order_id"] for item in body["items"]])
+        self.assertEqual((body["total"], body["pending_count"], body["orders_total"]), (5, 1, 6))
+        plain = self.client.get(self.url("/orders?page=1&page_size=10&active_only=true")).json()
+        self.assertEqual((plain["total"], plain["pending_count"]), (6, 1))
+
+    def test_kit_groups_settled_only(self):
+        self._mark_processing("1001")
+        body = self.client.get(self.url("/kit-groups?active_only=true&settled_only=true")).json()
+        kit = next(kit for kit in body["kits"] if kit["main_id"] == "1000")
+        self.assertEqual((kit["pending"], kit["counts"]["error"]), (1, 0))
+        self.assertEqual(body["pending_kits"], 1)
+        # Счётчик «В обработке» учитывает и заказы комплектов.
+        page = self.client.get(self.url(
+            "/orders?page=1&page_size=10&active_only=true&exclude_kits=true&settled_only=true"
+        )).json()
+        self.assertEqual(page["pending_count"], 1)
+        self.assertIn("36056:1001", body["grouped_order_ids"])
+        members = self.client.get(self.url("/kit-groups/1000/orders?settled_only=true")).json()
+        self.assertEqual(sorted(row["order_id"] for row in members["members"]), ["1000", "1002"])
+        self.assertEqual(sorted(item["order_id"] for item in members["items"]), ["1000", "1002"])

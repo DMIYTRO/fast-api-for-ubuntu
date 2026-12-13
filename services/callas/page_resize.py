@@ -81,7 +81,7 @@ def verify_resized_pdf(
     page_tolerances: dict[int, tuple[float, float]] | None = None,
 ) -> None:
     """Проверить, что каждая страница результата имеет целевой формат и боксы."""
-    inspection = inspect_pdf(path)
+    inspection = inspect_pdf(path, scope="geometry")
     if inspection.page_count != len(page_targets):
         raise PdfResizeError(
             f"после коррекции размера в PDF {inspection.page_count} страниц; "

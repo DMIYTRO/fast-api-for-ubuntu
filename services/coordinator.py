@@ -28,7 +28,10 @@ from .batch_adapter import (
 from .callas_source_fix import ORDER_CHANGED_MESSAGE, mark_applied
 from core import stage_timing
 from .customer_preview import public_customer_preview
-from .domain import OrderStatus, RunStatus, validate_operator_transition
+from .domain import (
+    OrderStatus, RunStatus, is_pending_order_status,
+    validate_operator_transition,
+)
 from .dto import order_check_to_dto
 from .print_change_codes import callas_codes
 from .review_upload_policy import review_issue_codes
@@ -516,6 +519,7 @@ class RunCoordinator:
         search: str, active_only: bool = True,
         exclude_ids: Iterable[str] | None = None,
         only_ids: Iterable[str] | None = None,
+        settled_only: bool = False,
     ) -> dict[str, Any]:
         """A page of orders; ``exclude_ids``/``only_ids`` (aggregate ids) narrow
         ``items``/``total`` but never ``counts``."""
@@ -524,6 +528,8 @@ class RunCoordinator:
             narrowing["exclude_ids"] = list(exclude_ids)
         if only_ids is not None:
             narrowing["only_ids"] = list(only_ids)
+        if settled_only:
+            narrowing["settled_only"] = True
         with self._lock:
             context = self._contexts.get(run_id)
             if context is not None:
@@ -2209,6 +2215,7 @@ def _orders_page_from_run(
     search: str, active_only: bool = True,
     exclude_ids: Iterable[str] | None = None,
     only_ids: Iterable[str] | None = None,
+    settled_only: bool = False,
 ) -> dict[str, Any]:
     """In-memory equivalent of ``SqlRunRepository.list_orders_page``.
 
@@ -2225,6 +2232,12 @@ def _orders_page_from_run(
             str(order.get("order_id") or ""), str(order.get("customer_id") or ""),
             *(str(file.get("filename") or file.get("name") or "") for file in order.get("files") or []),
         ]).casefold()]
+    # ``settled_only``: заказы в обработке (PENDING_ORDER_STATUSES) не в items/total/
+    # counts, а только в ``pending_count``.
+    pending_count = sum(1 for _key, order in entries if is_pending_order_status(order.get("status")))
+    orders_total = len(entries)
+    if settled_only:
+        entries = [(key, order) for key, order in entries if not is_pending_order_status(order.get("status"))]
     grouped: dict[str, int] = {}
     for _key, order in entries:
         value = str(order.get("status") or "detected")
@@ -2264,7 +2277,8 @@ def _orders_page_from_run(
     }
     return {"run": page_run, "items": list(page_run["orders"].values()), "page": page,
             "page_size": page_size, "total": total,
-            "total_pages": max(1, (total + page_size - 1) // page_size), "counts": counts}
+            "total_pages": max(1, (total + page_size - 1) // page_size), "counts": counts,
+            "pending_count": pending_count, "orders_total": orders_total}
 
 
 def _pitstop_status_from_dto(pitstop: dict[str, Any] | None) -> str:

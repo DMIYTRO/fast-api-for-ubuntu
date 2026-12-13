@@ -417,4 +417,12 @@ describe("KitCard", () => {
     expect(button("В печать").disabled).toBe(true);
     expect(host.querySelector(".kit-indicator").tagName).toBe("SPAN");
   });
+
+it("marks a kit with members still in processing and keeps its print button off", async () => {
+  await mount(summary({ pending: 2, status: "passed", counts: { error: 0, warning: 0, passed: 2 } }));
+  expect(host.querySelector(".kit-pending").textContent).toContain("в обработке 2");
+  const print = button("В печать");
+  expect(print.disabled).toBe(true);
+  expect(print.title).toContain("целиком");
+});
 });

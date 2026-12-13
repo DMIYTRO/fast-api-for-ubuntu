@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from .domain import is_pending_order_status
+
 #: Заказы, переданные оператором в печать/на доработку: не «активные».
 HANDED_OFF_STATUSES = frozenset({"accepted_for_print", "returned_for_rework"})
 ERROR_STATUSES = frozenset({"error", "failed", "technical_error"})
@@ -262,22 +264,44 @@ def build_kit_groups(
     kits: Mapping[str, Mapping[str, Any]],
     *,
     active_only: bool = True,
+    settled_only: bool = False,
 ) -> dict[str, Any]:
     """Сводки комплектов запуска и заказы, ушедшие в их карточки.
 
     Группа — комплект, у которого в запуске ≥ 2 заказов; ``active_only`` убирает
     комплекты без активных заказов. Порядок: с ошибками, с предупреждениями, по номеру.
+    ``settled_only`` (идёт проверка): комплект показывается сразу, как только известен
+    с ≥ 2 заказами; у сводки ``pending`` — число заказов в обработке, ``status``/``counts``
+    — только по обработанным; ``pending_kits`` — комплектов с такими заказами.
     """
     result: list[dict[str, Any]] = []
     grouped_ids: list[str] = []
+    pending_kits = 0
     for main_id, members in _members_by_kit(orders, kits).items():
         if len(members) < 2:
             continue
         summary = _kit_summary(main_id, members, kits)
         if active_only and not summary["active"]:
             continue
-        result.append(summary)
         grouped_ids.extend(str(order.get("aggregate_id")) for order in members)
+        if settled_only:
+            pending = [order for order in members if is_pending_order_status(order.get("status"))]
+            summary["pending"] = len(pending)
+            if pending:
+                pending_kits += 1
+                settled = [order for order in members if not is_pending_order_status(order.get("status"))]
+                # Статус и счётчики — только по обработанным заказам; заказы в обработке —
+                # в ``pending`` (значок «в обработке N»).
+                counts = {key: 0 for key in COUNT_KEYS}
+                for order in settled:
+                    counts[status_bucket(order.get("status"))] += 1
+                summary["counts"] = counts
+                pool = [order for order in settled if is_active(order)] or settled
+                summary["status"] = min(
+                    (status_bucket(order.get("status")) for order in pool),
+                    key=_BUCKET_RANK.__getitem__,
+                ) if pool else "processing"
+        result.append(summary)
 
     def order_key(summary: dict[str, Any]) -> tuple[int, int, str]:
         counts = summary["counts"]
@@ -286,7 +310,10 @@ def build_kit_groups(
         return rank, 0 if main.isdigit() else 1, main.zfill(20)
 
     result.sort(key=order_key)
-    return {"kits": result, "grouped_order_ids": grouped_ids}
+    groups: dict[str, Any] = {"kits": result, "grouped_order_ids": grouped_ids}
+    if settled_only:
+        groups["pending_kits"] = pending_kits
+    return groups
 
 
 def kit_members(
@@ -342,8 +369,11 @@ def load_kit_groups(
     resolve_kits: Callable[[Mapping[str, Any]], Mapping[str, Mapping[str, Any]]],
     *,
     active_only: bool = True,
+    settled_only: bool = False,
 ) -> tuple[list[dict[str, Any]], Mapping[str, Mapping[str, Any]], dict[str, Any]]:
     """Лёгкие заказы запуска, состав комплектов и ``build_kit_groups`` за один проход."""
     orders = summaries()
     kits = resolve_kits({"id": run_id, "orders": orders})
-    return orders, kits, build_kit_groups(orders, kits, active_only=active_only)
+    return orders, kits, build_kit_groups(
+        orders, kits, active_only=active_only, settled_only=settled_only,
+    )

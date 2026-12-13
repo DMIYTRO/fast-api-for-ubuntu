@@ -1721,12 +1721,13 @@ def create_app(
         search: str | None = Query(default=None, max_length=200),
         active_only: bool | None = Query(default=None),
         exclude_kits: bool | None = Query(default=None),
+        settled_only: bool | None = Query(default=None),
     ) -> dict[str, Any]:
         coordinator_value = _get_coordinator(request)
         # Keep the original response contract for clients that do not opt in
         # to pagination. The dashboard always supplies pagination parameters.
         if all(value is None for value in (
-            page, page_size, status, search, active_only, exclude_kits,
+            page, page_size, status, search, active_only, exclude_kits, settled_only,
         )):
             run = _get_run_or_404(coordinator_value, run_id)
             return {"items": _orders_from_run(run)}
@@ -1750,6 +1751,10 @@ def create_app(
                 request, run_id, active_only=active_only, live=False
             )
             narrowing["exclude_ids"] = groups["grouped_order_ids"]
+        if settled_only:
+            # Идёт проверка: заказы в обработке не грузятся карточками, а только
+            # считаются (pending_count / orders_total) — «В обработке: N из M».
+            narrowing["settled_only"] = True
         try:
             result = coordinator_value.list_orders_page(
                 run_id, page=page, page_size=page_size, status=status,

@@ -18,6 +18,12 @@ there), never ``services``/``server``/``control_panel``.
   ``complex_pdf_message`` (a regular error, not a broken file), the other
   functions raise ``PdfInspectTimeout``.  A crashed pool is recreated and the
   call retried once.
+
+``inspect_pdf`` results are memoized in the parent (LRU of ``CACHE_SIZE``)
+by (realpath, size, mtime_ns, ctime_ns, scope), so repeated inspections of
+an unchanged PDF do not walk its content again; timeouts are never cached.
+``scope="geometry"`` reads only boxes/rotation/page count (see
+``core.pdf_inspector.inspect_pdf``).
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ import os
 import sys
 import threading
 import types
+from collections import OrderedDict
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from concurrent.futures.process import BrokenProcessPool
@@ -42,7 +49,11 @@ logger = logging.getLogger("image_magic.pdf_worker")
 DEFAULT_PROCESSES = 3
 DEFAULT_TIMEOUT_SECONDS = 180.0
 
+CACHE_SIZE = 64
+
 _lock = threading.Lock()
+_cache_lock = threading.Lock()
+_cache: "OrderedDict[tuple[Any, ...], PdfInspection]" = OrderedDict()
 _executor: ProcessPoolExecutor | None = None
 _executor_size = 0
 
@@ -194,11 +205,43 @@ def _run(func: Callable[..., Any], path: str | Path, *args: Any) -> Any:
     raise AssertionError("unreachable")
 
 
-def inspect_pdf(path: str | Path) -> PdfInspection:
+def _cache_key(path: str | Path, scope: str) -> tuple[Any, ...] | None:
     try:
-        return _run(pdf_inspector.inspect_pdf, path)
+        real = os.path.realpath(path)
+        stat = os.stat(real)
+    except OSError:
+        return None
+    return (real, str(path), stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, scope)
+
+
+def clear_cache() -> None:
+    with _cache_lock:
+        _cache.clear()
+
+
+def inspect_pdf(path: str | Path, scope: str = pdf_inspector.SCOPE_FULL) -> PdfInspection:
+    key = _cache_key(path, scope)
+    if key is not None:
+        with _cache_lock:
+            cached = _cache.get(key)
+            if cached is not None:
+                _cache.move_to_end(key)
+                return cached
+    try:
+        if scope == pdf_inspector.SCOPE_FULL:
+            result = _run(pdf_inspector.inspect_pdf, path)
+        else:
+            result = _run(pdf_inspector.inspect_pdf, path, scope)
     except PdfInspectTimeout as exc:
         return PdfInspection(str(Path(path)), errors=(str(exc),))
+    # Ключ — до разбора: файл, изменённый во время разбора, даст другой ключ в следующий раз.
+    if key is not None and key == _cache_key(path, scope):
+        with _cache_lock:
+            _cache[key] = result
+            _cache.move_to_end(key)
+            while len(_cache) > CACHE_SIZE:
+                _cache.popitem(last=False)
+    return result
 
 
 def find_rgb_pages(path: str | Path) -> tuple[int, ...]:

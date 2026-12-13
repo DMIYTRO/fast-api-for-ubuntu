@@ -186,6 +186,7 @@ onBeforeUnmount(() => {
       <ActiveRun :run="checks.activeRun" :events="checks.events" :connection="checks.connection" :file-progress="checks.fileProgress" @cancel="checks.cancel" />
       <RunHistory :runs="checks.runs" :active-id="checks.activeRun.id" @select="checks.selectRun" />
       <OrderFilters :model-value="checks.filter" :search="checks.search" :orders="checks.orders" :visible-orders="checks.filteredOrders" :selected="checks.selected" :counts="checks.pageInfo.counts" @toggle-all="checks.toggleAllFiltered()" @update:model-value="checks.setFilter" @update:search="checks.setSearch" />
+      <p v-if="checks.pendingCounter" class="pending-counter" role="status" aria-live="polite">{{ checks.pendingCounter.label }}<span> — карточки появятся по мере готовности</span></p>
       <div v-if="kits.error && checks.page === 1" class="page-error" role="alert">Не удалось загрузить комплекты: {{ kits.error }} <button @click="kits.loadSummaries()">Повторить</button></div>
       <section v-if="visibleKits.length" class="order-grid kit-grid" aria-label="Комплекты">
         <KitCard v-for="summary in visibleKits" :key="summary.main_id" :summary="summary" :run-id="checks.activeRun.id" :reasons="checks.config?.return_reasons || []" @kit-action="kitAction" />

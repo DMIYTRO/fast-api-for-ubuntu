@@ -19,6 +19,7 @@ from fastapi.concurrency import run_in_threadpool
 
 from server.errors import APIError
 from services.coordinator import RunNotFoundError
+from services.domain import is_pending_order_status
 from services.kit_groups import (
     KIT_PAGE_FILTERS,
     filter_members,
@@ -50,6 +51,7 @@ def _run_not_found(exc: Exception) -> APIError:
 
 def resolve_kit_groups(
     request: Request, run_id: str, *, active_only: bool = True, live: bool = True,
+    settled_only: bool = False,
 ) -> tuple[list[dict[str, Any]], Mapping[str, Mapping[str, Any]], dict[str, Any]]:
     """(лёгкие заказы, комплекты по номеру заказа, ``build_kit_groups``) запуска.
 
@@ -64,6 +66,7 @@ def resolve_kit_groups(
             run_id,
             lambda run: _resolver(request).for_run(run, live=live),
             active_only=active_only,
+            settled_only=settled_only,
         )
     except RunNotFoundError as exc:
         raise _run_not_found(exc) from exc
@@ -77,9 +80,11 @@ def create_kit_router(
     @router.get("/api/checks/{run_id}/kit-groups", dependencies=[Depends(protected)])
     async def kit_groups(
         request: Request, run_id: str, active_only: bool = Query(default=True),
+        settled_only: bool = Query(default=False),
     ) -> dict[str, Any]:
         _orders, _kits, groups = await run_in_threadpool(
-            resolve_kit_groups, request, run_id, active_only=active_only
+            resolve_kit_groups, request, run_id, active_only=active_only,
+            settled_only=settled_only,
         )
         return groups
 
@@ -94,6 +99,7 @@ def create_kit_router(
         page: int = Query(default=1, ge=1),
         page_size: int = Query(default=20, ge=1, le=100),
         filter: str = Query(default="all"),  # noqa: A002 (имя параметра — контракт API)
+        settled_only: bool = Query(default=False),
     ) -> dict[str, Any]:
         if filter not in KIT_PAGE_FILTERS:
             raise APIError(422, "invalid_kit_filter", "Фильтр заказов комплекта не распознан.")
@@ -104,6 +110,8 @@ def create_kit_router(
         if members is None:
             raise APIError(404, "kit_not_found", "Комплект не найден в этой проверке.")
         rows = sorted_active_members(members, kits)
+        if settled_only:
+            rows = [row for row in rows if not is_pending_order_status(row["status"])]
         page_rows, total, total_pages = page_slice(
             filter_members(rows, filter), page=page, page_size=page_size
         )

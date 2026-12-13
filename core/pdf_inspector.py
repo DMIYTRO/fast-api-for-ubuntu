@@ -216,7 +216,29 @@ def _image_info(
     )
 
 
-def _page_content_type(page: pymupdf.Page, images: tuple[PdfImageInfo, ...]) -> str:
+_TEXT_LOG_KINDS = frozenset({"fill-text", "stroke-text", "ignore-text"})
+_VECTOR_LOG_KINDS = frozenset({"fill-path", "stroke-path", "fill-shade"}) | _TEXT_LOG_KINDS
+
+
+def _page_content_type(
+    page: pymupdf.Page,
+    images: tuple[PdfImageInfo, ...],
+    log: list[tuple[str, Any]] | None = None,
+) -> str:
+    # Только для показа (DTO ``pdf_content_type``), решений не принимает. При готовом
+    # get_bboxlog() ответ берётся из него (текст и контуры — его «*-text»/«*-path»,
+    # градиент — «fill-shade»), без повторных проходов get_text/get_cdrawings.
+    # Текст — ещё и по дешёвому get_text("blocks"): MuPDF не пишет в журнал текст,
+    # целиком срезанный клипом, а get_text его видит (заказ 26356542).
+    if not images:
+        return "vector"
+    if log is not None:
+        has_vector = any(kind in _VECTOR_LOG_KINDS for kind, _rect in log) or any(
+            block[6] == 0 for block in page.get_text("blocks")
+        )
+        if images and has_vector:
+            return "mixed"
+        return "raster" if images else "vector"
     # get_image_info() reports displayed images only.  Drawings and text are
     # the observable vector/text content; PDF resource streams alone are not
     # treated as vector content.
@@ -236,14 +258,20 @@ _BACKGROUND_KINDS = {"fill-path", "fill-image", "fill-shade"}
 _HIDDEN_EPSILON_MM = 0.05
 
 
-def _hidden_margins(page: pymupdf.Page) -> tuple[tuple[float, float], ...]:
-    """Запасы фоновых объектов за краем страницы (см. ``PdfPageInfo.hidden_margins_mm``)."""
+_NO_LOG = object()
+
+
+def _hidden_margins(page: pymupdf.Page, log: Any = _NO_LOG) -> tuple[tuple[float, float], ...]:
+    """Запасы фоновых объектов за краем страницы (см. ``PdfPageInfo.hidden_margins_mm``).
+
+    ``log`` — уже прочитанный ``page.get_bboxlog()`` (``None`` — прочитать не удалось).
+    """
     # Координаты bboxlog отсчитываются от CropBox; при CropBox ≠ MediaBox не гадаем.
     if page.cropbox != page.mediabox:
         return ()
-    try:
-        log = page.get_bboxlog()
-    except Exception:
+    if log is _NO_LOG:
+        log = _safe_bboxlog(page)
+    if log is None:
         return ()
     width, height = page.rect.width, page.rect.height
     margins: set[tuple[float, float]] = set()
@@ -258,12 +286,35 @@ def _hidden_margins(page: pymupdf.Page) -> tuple[tuple[float, float], ...]:
     return tuple(sorted(margins, reverse=True))
 
 
-def _inspect_page(page: pymupdf.Page, page_number: int) -> PdfPageInfo:
+def _safe_bboxlog(page: pymupdf.Page) -> list[tuple[str, Any]] | None:
+    try:
+        return page.get_bboxlog()
+    except Exception:  # noqa: BLE001 — без журнала каждый потребитель ведёт себя как раньше
+        return None
+
+
+SCOPE_FULL = "full"
+SCOPE_GEOMETRY = "geometry"
+INSPECT_SCOPES = frozenset({SCOPE_FULL, SCOPE_GEOMETRY})
+
+
+def _inspect_page(page: pymupdf.Page, page_number: int, scope: str = SCOPE_FULL) -> PdfPageInfo:
     mediabox = _rect_tuple(page.mediabox)
-    images = tuple(
-        _image_info(page_number, raw, (0.0, 0.0, float(page.rect.width), float(page.rect.height)))
-        for raw in displayed_images(page)
-    )
+    if scope == SCOPE_GEOMETRY:
+        # Только боксы и /Rotate: содержимое страницы не разбирается (images пусты,
+        # content_type "unknown", hidden_margins_mm пусты — не для решений по содержимому).
+        images: tuple[PdfImageInfo, ...] = ()
+        content_type = "unknown"
+        hidden: tuple[tuple[float, float], ...] = ()
+    else:
+        # Один проход get_bboxlog() на страницу — общий для изображений, вылетов и типа.
+        log = _safe_bboxlog(page)
+        images = tuple(
+            _image_info(page_number, raw, (0.0, 0.0, float(page.rect.width), float(page.rect.height)))
+            for raw in displayed_images(page, log=log if log is not None else _NO_LOG)
+        )
+        content_type = _page_content_type(page, images, log)
+        hidden = _hidden_margins(page, log)
     return PdfPageInfo(
         page_number=page_number,
         width_mm=_mm(page.mediabox.width),
@@ -275,19 +326,25 @@ def _inspect_page(page: pymupdf.Page, page_number: int) -> PdfPageInfo:
         artbox=_rect_tuple(page.artbox),
         rotation=int(page.rotation),
         images=images,
-        content_type=_page_content_type(page, images),
-        hidden_margins_mm=_hidden_margins(page),
+        content_type=content_type,
+        hidden_margins_mm=hidden,
     )
 
 
-def inspect_pdf(path: str | Path) -> PdfInspection:
+def inspect_pdf(path: str | Path, scope: str = SCOPE_FULL) -> PdfInspection:
     """Inspect *path* without modifying it.
+
+    ``scope="geometry"`` reads only page count, boxes and rotation (no content
+    walk): page ``images`` are empty, ``content_type`` is ``"unknown"`` and
+    ``hidden_margins_mm`` is empty.
 
     Errors are returned in ``PdfInspection.errors`` so callers can present a
     useful diagnostic and route the source to Troubles.  The function does
     not infer 4-0 / 4-4 rules and does not use filename conventions.
     """
 
+    if scope not in INSPECT_SCOPES:
+        raise ValueError(f"unknown inspect scope: {scope!r}")
     source = Path(path)
     errors: list[str] = []
     warnings: list[str] = []
@@ -327,7 +384,7 @@ def inspect_pdf(path: str | Path) -> PdfInspection:
         if not encrypted:
             for index in range(page_count):
                 try:
-                    pages.append(_inspect_page(document[index], index + 1))
+                    pages.append(_inspect_page(document[index], index + 1, scope))
                 except Exception as exc:
                     errors.append(f"Page {index + 1} cannot be inspected: {exc}")
         return PdfInspection(
@@ -369,14 +426,18 @@ _IMAGE_LOG_KINDS = frozenset({"fill-image", "fill-imgmask"})
 _IMAGE_BBOX_TOLERANCE_PT = 0.5
 
 
-def displayed_images(page: pymupdf.Page) -> list[dict[str, Any]]:
-    """``page.get_image_info(xrefs=True)`` без псевдо-изображений градиентов (см. выше)."""
+def displayed_images(page: pymupdf.Page, *, log: Any = _NO_LOG) -> list[dict[str, Any]]:
+    """``page.get_image_info(xrefs=True)`` без псевдо-изображений градиентов (см. выше).
+
+    ``log`` — уже прочитанный ``page.get_bboxlog()``, чтобы не проходить страницу ещё раз
+    (``None`` — прочитать не удалось: изображения остаются как есть).
+    """
     infos = page.get_image_info(xrefs=True)
     if all(raw.get("xref") for raw in infos):
         return infos
-    try:
-        log = page.get_bboxlog()
-    except Exception:  # noqa: BLE001 — без журнала оставляем как было (консервативно)
+    if log is _NO_LOG:
+        log = _safe_bboxlog(page)
+    if log is None:  # без журнала оставляем как было (консервативно)
         return infos
     image_rects = [tuple(rect) for kind, rect in log if kind in _IMAGE_LOG_KINDS]
 

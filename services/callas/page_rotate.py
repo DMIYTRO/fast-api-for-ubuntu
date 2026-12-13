@@ -87,8 +87,8 @@ def _close(actual: tuple[float, float], expected: tuple[float, float]) -> bool:
 
 def verify_rotated_pdf(source: Path, result: Path, page_rotations: dict[int, int]) -> None:
     """Проверить геометрию результата относительно исходника (см. docstring модуля)."""
-    before = inspect_pdf(source)
-    after = inspect_pdf(result)
+    before = inspect_pdf(source, scope="geometry")
+    after = inspect_pdf(result, scope="geometry")
     if after.page_count != before.page_count:
         raise PdfRotateError(
             f"после поворота в PDF {after.page_count} страниц; ожидалось {before.page_count}"
@@ -125,7 +125,7 @@ class CallasPdfRotator:
         page_rotations: dict[int, int],
         label: str,
     ) -> dict[str, Any]:
-        total = inspect_pdf(source).page_count
+        total = inspect_pdf(source, scope="geometry").page_count
         config = build_rotate_quickfix(page_rotations, total)
         variable = quickfix_variable(config)
         job_id = deterministic_job_id(

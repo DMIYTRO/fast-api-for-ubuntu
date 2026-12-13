@@ -2,7 +2,7 @@ import { defineStore } from "pinia";
 import { api } from "../services/api.js";
 import { orderIdentity } from "./orderIdentity.js";
 import { buildReturnComment, returnDraft } from "./returnDrafts.js";
-import { decorateOrder, isOrderPrintable, useChecksStore } from "./checks.js";
+import { decorateOrder, isOrderPrintable, runIsActive, useChecksStore } from "./checks.js";
 import { actionResultView } from "../components/actionResult.js";
 import {
   KIT_PAGE_SIZE, kitMatchesSearch, kitMatchesStatusFilter, orderThumbnails,
@@ -95,7 +95,9 @@ export const useKitsStore = defineStore("kits", {
       if (!runId) return;
       const sequence = ++summariesSequence;
       try {
-        const result = await api.kitGroups(runId, { active_only: true });
+        // Идёт проверка: комплект с заказами в обработке головной карточкой не показывается.
+        const active = runIsActive(useChecksStore().activeRun?.status);
+        const result = await api.kitGroups(runId, active ? { active_only: true, settled_only: true } : { active_only: true });
         if (sequence !== summariesSequence || String(this.runId) !== String(runId)) return;
         this.summaries = Array.isArray(result?.kits) ? result.kits : [];
         const groupedIds = (result?.grouped_order_ids || []).map(String);
@@ -157,7 +159,10 @@ export const useKitsStore = defineStore("kits", {
     },
     async _fetchPage(mainId, filter, page, pageSize = KIT_PAGE_SIZE) {
       const runId = this.runId;
-      const result = await api.kitOrders(runId, mainId, { page, page_size: pageSize, filter });
+      // Идёт проверка: заказы комплекта в обработке не грузятся (значок «в обработке N»).
+      const params = { page, page_size: pageSize, filter };
+      if (runIsActive(useChecksStore().activeRun?.status)) params.settled_only = true;
+      const result = await api.kitOrders(runId, mainId, params);
       if (runId === this.runId && Array.isArray(result?.members)) this.members[mainId] = result.members;
       return {
         items: this._decorate(result?.items, mainId),
