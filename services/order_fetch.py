@@ -14,7 +14,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import ctypes
 import ctypes.util
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import errno
 import hashlib
 import logging
@@ -26,6 +26,8 @@ import threading
 import time
 from typing import Any, Callable, Sequence
 import uuid
+
+from services.fetch_source_probe import ProbeTarget, unavailable_message
 
 
 logger = logging.getLogger("image_magic.order_fetch")
@@ -101,6 +103,10 @@ class FetchConfig:
     exclude_rework: bool = False
     exclude_postpress: bool = False
     order_info_fetcher: OrderInfoFetcher | None = None
+    # Проверка доступности сетевых папок до сканирования (services/fetch_source_probe.py).
+    probe: Any = None
+    # Сколько ждать сканирования одного маршрута (монтирование умерло посреди задачи).
+    scan_timeout_seconds: float = 60.0
 
 
 class FetchConfigError(ValueError):
@@ -165,7 +171,7 @@ def _route_label(sources: tuple[str, ...], destination: str) -> str:
 
 
 def fetch_config_from_settings(
-    settings: Any, *, order_info_fetcher: OrderInfoFetcher | None = None
+    settings: Any, *, order_info_fetcher: OrderInfoFetcher | None = None, probe: Any = None
 ) -> FetchConfig:
     """Конфиг из ``Settings``; назначение вне ``allowed_roots`` — ``FetchConfigError``."""
     routes_error = getattr(settings, "fetch_routes_error", "")
@@ -196,7 +202,9 @@ def fetch_config_from_settings(
                 "(IMAGE_MAGIC_ALLOWED_ROOTS)"
             )
         for source in route.sources:
-            if _is_inside(resolved, source.resolve()) or _is_inside(source.resolve(), resolved):
+            # Не resolve(): realpath ходит в сетевую папку и на «мёртвом» CIFS висит.
+            src_abs = Path(os.path.abspath(source))
+            if _is_inside(resolved, src_abs) or _is_inside(src_abs, resolved):
                 raise FetchConfigError(
                     f"Источник «{source}» и назначение «{route.destination}» вложены друг в друга"
                 )
@@ -217,6 +225,8 @@ def fetch_config_from_settings(
         exclude_rework=getattr(settings, "fetch_exclude_rework", False),
         exclude_postpress=getattr(settings, "fetch_exclude_postpress", False),
         order_info_fetcher=order_info_fetcher,
+        probe=probe,
+        scan_timeout_seconds=max(1.0, float(getattr(settings, "fetch_scan_timeout_seconds", 60.0))),
     )
 
 
@@ -287,6 +297,13 @@ class FetchProgress:
         self._started_at = time.time()
         self._finished_at: float | None = None
         self._result: dict | None = None
+        self._sources: list[dict] | None = None
+        self._message = ""
+
+    def set_sources(self, sources: list[dict], message: str = "") -> None:
+        with self._lock:
+            self._sources = [dict(item) for item in sources]
+            self._message = message
 
     def set_state(self, state: str) -> None:
         with self._lock:
@@ -341,6 +358,10 @@ class FetchProgress:
                 "bytes_per_second": round(self._done_bytes / elapsed, 1),
                 "result": self._result,
             }
+            if self._sources is not None:
+                data["job_sources"] = [dict(item) for item in self._sources]
+            if self._message:
+                data["message"] = self._message
             if self.job_id is not None:
                 data["job_id"] = self.job_id
             return data
@@ -614,6 +635,7 @@ def scan_fetch(
     job: str = "-",
     cancel: threading.Event | None = None,
     now: float | None = None,
+    route_timeout: float | None = None,
 ) -> FetchPlan:
     """Что будет перенесено, не трогая файлы (используется и для ``--dry-run``)."""
     cancel = cancel or threading.Event()
@@ -621,61 +643,135 @@ def scan_fetch(
     now = time.time() if now is None else now
     if config.mode != MODE_MOVE and (config.exclude_rework or config.exclude_postpress):
         raise FetchConfigError("Исключение заказов доступно только в режиме переноса (move)")
-    mount_root = config.require_mount_root
-    mount_ok = None if mount_root is None else os.path.ismount(mount_root)
+    mount_state: dict[str, bool] = {}
     for route in config.routes:
-        # Отсутствующую подпапку назначения (CorelDRAW) run_fetch создаёт сам.
-        if not route.destination.is_dir() and not (
-            not route.destination.exists() and route.destination.parent.is_dir()
-        ):
-            message = f"Папка назначения недоступна: {route.destination}"
-            for source in route.sources:
-                plan.source_errors.append(_source_error(source, message, "destination_unavailable"))
-            logger.error("job=%s SOURCE_ERROR %s: %s", job, route.label, message)
-            continue
-        seen: dict[str, Path] = {}
-        readable = 0
-        route_errors: list[dict] = []
-        for source in route.sources:
-            if cancel.is_set():
-                return plan
-            if mount_root is not None and _is_inside(Path(source), Path(mount_root)) and not mount_ok:
-                message = (
-                    f"Сетевая папка не смонтирована: {mount_root} — "
-                    "выполните один раз: sudo bash scripts/setup_work20_mount.sh"
-                )
-                route_errors.append(_source_error(source, message, "unmounted"))
-                logger.error("job=%s SOURCE_ERROR %s: %s", job, source, message)
-                continue
-            try:
-                if not source.is_dir():
-                    raise FileNotFoundError(errno.ENOENT, "нет такой папки", str(source))
-                entries = _list_dir(source, config.retries, cancel)
-            except OSError as exc:
-                if exc.errno in (errno.ENOENT, errno.ENOTDIR):
-                    # Корень доступен, а папки нет (например, offset/ORDER/CorelDRAW) — норма.
-                    message = f"Папка-источник не найдена: {source}"
-                    route_errors.append(_source_error(source, message, "missing", "warning"))
-                    logger.warning("job=%s SOURCE_MISSING %s", job, source)
-                else:
-                    message = f"Не удалось прочитать папку {source}: {_error_text(exc)}"
-                    route_errors.append(_source_error(source, message, "unreadable"))
-                    logger.error("job=%s SOURCE_ERROR %s: %s", job, source, message)
-                continue
-            readable += 1
-            for entry in entries:
-                _plan_entry(plan, route, source, entry, seen, config, job, now)
-        if not readable:
-            # Ни один источник маршрута не прочитан — это не «папки нет», а сбой маршрута.
-            for item in route_errors:
-                item["severity"] = "error"
-            if route_errors:
-                logger.error("job=%s ROUTE_UNAVAILABLE %s: ни один источник не прочитан", job, route.label)
-        plan.source_errors.extend(route_errors)
+        if cancel.is_set():
+            return plan
+        if route_timeout is None:
+            _scan_route(plan, route, config, job, cancel, now, mount_state)
+        else:
+            _scan_route_guarded(plan, route, config, job, cancel, now, mount_state, route_timeout)
     if not cancel.is_set() and (config.exclude_rework or config.exclude_postpress):
         _route_auto_orders(plan, config, job)
     _warn_cross_destination(plan, config, job)
     return plan
+
+
+def _mount_ok(mount_root: Path, state: dict[str, bool]) -> bool:
+    key = str(mount_root)
+    if key not in state:
+        state[key] = os.path.ismount(mount_root)
+    return state[key]
+
+
+def _scan_route(
+    plan: FetchPlan,
+    route: FetchRoute,
+    config: FetchConfig,
+    job: str,
+    cancel: threading.Event,
+    now: float,
+    mount_state: dict[str, bool],
+) -> None:
+    mount_root = config.require_mount_root
+    # Отсутствующую подпапку назначения (CorelDRAW) run_fetch создаёт сам.
+    if not route.destination.is_dir() and not (
+        not route.destination.exists() and route.destination.parent.is_dir()
+    ):
+        message = f"Папка назначения недоступна: {route.destination}"
+        for source in route.sources:
+            plan.source_errors.append(_source_error(source, message, "destination_unavailable"))
+        logger.error("job=%s SOURCE_ERROR %s: %s", job, route.label, message)
+        return
+    seen: dict[str, Path] = {}
+    readable = 0
+    route_errors: list[dict] = []
+    for source in route.sources:
+        if cancel.is_set():
+            return
+        if mount_root is not None and _is_inside(Path(source), Path(mount_root)) and not _mount_ok(mount_root, mount_state):
+            message = (
+                f"Сетевая папка не смонтирована: {mount_root} — "
+                "выполните один раз: sudo bash scripts/setup_work20_mount.sh"
+            )
+            route_errors.append(_source_error(source, message, "unmounted"))
+            logger.error("job=%s SOURCE_ERROR %s: %s", job, source, message)
+            continue
+        try:
+            if not source.is_dir():
+                raise FileNotFoundError(errno.ENOENT, "нет такой папки", str(source))
+            entries = _list_dir(source, config.retries, cancel)
+        except OSError as exc:
+            if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                # Корень доступен, а папки нет (например, offset/ORDER/CorelDRAW) — норма.
+                message = f"Папка-источник не найдена: {source}"
+                route_errors.append(_source_error(source, message, "missing", "warning"))
+                logger.warning("job=%s SOURCE_MISSING %s", job, source)
+            else:
+                message = f"Не удалось прочитать папку {source}: {_error_text(exc)}"
+                route_errors.append(_source_error(source, message, "unreadable"))
+                logger.error("job=%s SOURCE_ERROR %s: %s", job, source, message)
+            continue
+        readable += 1
+        for entry in entries:
+            _plan_entry(plan, route, source, entry, seen, config, job, now)
+    if not readable:
+        # Ни один источник маршрута не прочитан — это не «папки нет», а сбой маршрута.
+        for item in route_errors:
+            item["severity"] = "error"
+        if route_errors:
+            logger.error("job=%s ROUTE_UNAVAILABLE %s: ни один источник не прочитан", job, route.label)
+    plan.source_errors.extend(route_errors)
+
+
+def _scan_route_guarded(
+    plan: FetchPlan,
+    route: FetchRoute,
+    config: FetchConfig,
+    job: str,
+    cancel: threading.Event,
+    now: float,
+    mount_state: dict[str, bool],
+    timeout: float,
+) -> None:
+    """Сканирование маршрута в daemon-потоке: умершее посреди задачи монтирование не вешает её.
+
+    Поток, не вернувшийся за ``timeout``, бросается (его результат не используется)."""
+    sub = FetchPlan()
+    route_cancel = threading.Event()
+    states = dict(mount_state)
+
+    def work() -> None:
+        _scan_route(sub, route, config, job, route_cancel, now, states)
+
+    thread = threading.Thread(target=work, name=f"order-fetch-scan-{route.label}", daemon=True)
+    thread.start()
+    deadline = time.monotonic() + timeout
+    while thread.is_alive():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        thread.join(min(0.5, remaining))
+        if cancel.is_set():
+            route_cancel.set()
+    if thread.is_alive():
+        route_cancel.set()
+        message = (
+            f"Сетевая папка не ответила за {timeout:.0f} с при чтении списка файлов "
+            f"(маршрут {route.label}) — заказы этого маршрута не получены"
+        )
+        for source in route.sources:
+            plan.source_errors.append(_source_error(source, message, "scan_timeout"))
+        logger.error("job=%s SKIP_SOURCE_UNAVAILABLE %s: %s", job, route.label, message)
+        logging.getLogger("image_magic").warning(
+            "order_fetch.scan_timeout job=%s route=%s timeout=%.0fs", job, route.label, timeout
+        )
+        return
+    mount_state.update(states)
+    plan.tasks.extend(sub.tasks)
+    plan.skipped.extend(sub.skipped)
+    plan.failed.extend(sub.failed)
+    plan.source_errors.extend(sub.source_errors)
 
 
 def _route_auto_orders(plan: FetchPlan, config: FetchConfig, job: str) -> None:
@@ -1220,6 +1316,89 @@ class _Runner:
         )
 
 
+STATE_SOURCE_UNAVAILABLE = "source_unavailable"
+
+
+def probe_targets(config: FetchConfig) -> list[ProbeTarget]:
+    """Что проверять: корень монтирования источника (иначе папка над источником) и назначение.
+
+    Чистая функция, на файловую систему не ходит."""
+    targets: dict[str, ProbeTarget] = {}
+    mount_root = config.require_mount_root
+    for route in config.routes:
+        for source in route.sources:
+            if mount_root is not None and _is_inside(Path(os.path.abspath(source)), Path(os.path.abspath(mount_root))):
+                path = Path(os.path.abspath(mount_root))
+            else:
+                path = Path(os.path.abspath(source)).parent
+            targets.setdefault(str(path), ProbeTarget(path, "source", route.label))
+    destinations = sorted({Path(os.path.abspath(route.destination)) for route in config.routes}, key=lambda p: len(p.parts))
+    outer: list[Path] = []
+    for path in destinations:
+        if not any(_is_inside(path, root) for root in outer):
+            outer.append(path)
+    for path in outer:
+        targets.setdefault(str(path), ProbeTarget(path, "destination", path.name))
+    return list(targets.values())
+
+
+def route_probe_paths(route: FetchRoute, config: FetchConfig, targets: list[ProbeTarget]) -> tuple[set[str], set[str]]:
+    """(пути-источники, пути-назначения) из ``targets``, от которых зависит маршрут."""
+    sources: set[str] = set()
+    destinations: set[str] = set()
+    for target in targets:
+        root = Path(target.path)
+        if target.kind == "source":
+            if any(
+                _is_inside(Path(os.path.abspath(source)), root) for source in route.sources
+            ):
+                sources.add(str(root))
+        elif _is_inside(Path(os.path.abspath(route.destination)), root):
+            destinations.add(str(root))
+    return sources, destinations
+
+
+def _probe_routes(
+    config: FetchConfig, result: FetchResult, progress: FetchProgress, job: str
+) -> tuple[FetchConfig, bool]:
+    """Проверить доступность до сканирования; недоступные маршруты убрать.
+
+    Маршрут пропускается, если недоступно его назначение или все его источники;
+    остальные маршруты обрабатываются. ``True`` — не осталось ни одного маршрута."""
+    if config.probe is None or not config.routes:
+        return config, False
+    targets = probe_targets(config)
+    results = {item.path: item for item in config.probe.check(targets)}
+    down = {path: item for path, item in results.items() if item.available is False}
+    messages = []
+    for item in down.values():
+        message = unavailable_message(item)
+        messages.append(message)
+        logger.error("job=%s SKIP_SOURCE_UNAVAILABLE %s: %s", job, item.path, message)
+        logging.getLogger("image_magic").warning(
+            "order_fetch.source_unavailable job=%s path=%s unc=%s code=%s reason=%s",
+            job, item.path, item.unc or "-", item.code, item.reason,
+        )
+    progress.set_sources([item.as_dict() for item in results.values()], " ".join(messages))
+    if not down:
+        return config, False
+    kept: list[FetchRoute] = []
+    for route in config.routes:
+        sources, destinations = route_probe_paths(route, config, targets)
+        bad = [down[path] for path in sorted(destinations) if path in down]
+        if not bad and sources and all(path in down for path in sources):
+            bad = [down[path] for path in sorted(sources)]
+        if not bad:
+            kept.append(route)
+            continue
+        for item in bad:
+            for source in route.sources:
+                result.source_errors.append(
+                    _source_error(source, unavailable_message(item), STATE_SOURCE_UNAVAILABLE)
+                )
+    return replace(config, routes=tuple(kept)), not kept
+
+
 def _ensure_log_handler(path: Path | None) -> logging.Handler | None:
     if path is None:
         return None
@@ -1259,6 +1438,10 @@ def run_fetch(
         if config.mode not in MODES:
             raise FetchConfigError(f"Неизвестный режим получения заказов: {config.mode!r}")
         progress.set_state("scanning")
+        config, unavailable = _probe_routes(config, runner.result, progress, job)
+        if unavailable:
+            state = STATE_SOURCE_UNAVAILABLE
+            return runner.result
         for route in config.routes:
             # Подпапку назначения (CorelDRAW) создаём, как и scan() входной папки;
             # сам корень назначения не создаём: его отсутствие — ошибка маршрута.
@@ -1267,7 +1450,7 @@ def run_fetch(
                     route.destination.mkdir(exist_ok=True)
                 except OSError as exc:
                     logger.warning("job=%s MKDIR_FAILED %s: %s", job, route.destination, exc)
-        plan = scan_fetch(config, job=job, cancel=cancel)
+        plan = scan_fetch(config, job=job, cancel=cancel, route_timeout=config.scan_timeout_seconds)
         destinations = {route.destination for route in config.routes}
         destinations.update(task.destination.parent for task in plan.tasks if task.diversion)
         cleanup_stale_temps([path for path in destinations if path.is_dir()], job=job)
@@ -1316,9 +1499,12 @@ class OrderFetchService:
         config_factory: Callable[[], FetchConfig],
         *,
         runner: Callable[..., FetchResult] = run_fetch,
+        probe: Any = None,
     ) -> None:
         self._config_factory = config_factory
         self._runner = runner
+        self._probe = probe
+        self._targets: list[ProbeTarget] | None = None
         self._lock = threading.Lock()
         self._progress: FetchProgress | None = None
         self._thread: threading.Thread | None = None
@@ -1361,6 +1547,18 @@ class OrderFetchService:
     def status(self) -> dict | None:
         with self._lock:
             return self._progress.snapshot() if self._progress is not None else None
+
+    def source_status(self) -> list[dict]:
+        """Доступность сетевых папок без ожидания (кэш пробы, обновление в фоне)."""
+        probe = self._probe
+        if probe is None:
+            return []
+        if self._targets is None:
+            try:
+                self._targets = probe_targets(self._config_factory())
+            except Exception:  # noqa: BLE001 — ошибку конфигурации покажет запуск
+                return []
+        return [item.as_dict() for item in probe.snapshot(self._targets)]
 
     def is_running(self) -> bool:
         with self._lock:

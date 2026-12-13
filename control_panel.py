@@ -60,6 +60,7 @@ from services import (
 )
 from services.auto_fetch import AutoFetchService
 from services.input_folder_state import count_source_files
+from services.fetch_source_probe import SourceProbe
 from services.order_fetch import OrderFetchService, fetch_config_from_settings
 from services.pitstop.baseline import FixBaselinePolicy
 from services.pitstop import (
@@ -1478,11 +1479,16 @@ def create_app(
     )
     # «Получить заказ»: конфиг читается при каждом запуске, чтобы подхватить
     # монтирование сетевой папки, сделанное после старта приложения.
+    # Проба доступности сетевых папок: «мёртвый» CIFS не вешает получение (fetch_source_probe).
+    fetch_probe = SourceProbe(timeout=settings.fetch_probe_timeout_seconds)
     application.state.order_fetch_service = (
         order_fetch_service
         if order_fetch_service is not None
         else OrderFetchService(
-            lambda: fetch_config_from_settings(settings, order_info_fetcher=fetch_order_info)
+            lambda: fetch_config_from_settings(
+                settings, order_info_fetcher=fetch_order_info, probe=fetch_probe
+            ),
+            probe=fetch_probe,
         )
     )
 
@@ -1507,6 +1513,7 @@ def create_app(
                 ),
                 count_files=_auto_fetch_count_files,
                 run_unsettled=coordinator.has_unsettled_run,
+                source_status=getattr(application.state.order_fetch_service, "source_status", None),
                 interval_seconds=settings.auto_fetch_interval_seconds,
                 state_path=settings.auto_fetch_state_path,
             )

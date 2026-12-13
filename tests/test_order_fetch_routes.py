@@ -101,7 +101,28 @@ def test_requires_session(make_client):
 def test_idle_before_first_fetch(make_client):
     response = make_client(FakeFetchService()).get("/api/order-fetch")
     assert response.status_code == 200
-    assert response.json() == {"state": "idle"}
+    assert response.json() == {"state": "idle", "sources": [], "source_message": ""}
+
+
+class SourceStatusFetchService(FakeFetchService):
+    def __init__(self, sources: list[dict]) -> None:
+        super().__init__()
+        self.sources = sources
+
+    def source_status(self) -> list[dict]:
+        return self.sources
+
+
+def test_status_reports_unavailable_source(make_client):
+    sources = [{"path": "/mnt/work20", "kind": "source", "label": "Auto", "unc": "\\\\10.20.2.20\\a",
+                "available": False, "reason": "нет ответа от сервера", "code": "timeout", "checked_at": 1.0}]
+    client = make_client(SourceStatusFetchService(sources))
+    data = client.get("/api/order-fetch").json()
+    assert data["sources"] == sources
+    assert data["source_message"].startswith("Сетевая папка \\\\10.20.2.20\\a (/mnt/work20) недоступна: нет ответа")
+    auto = client.get("/api/order-fetch/auto").json()
+    assert auto["sources"] == sources
+    assert "недоступна" in auto["source_message"]
 
 
 def test_start_returns_202_snapshot_and_status_follows(make_client):

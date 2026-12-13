@@ -15,6 +15,7 @@ from pydantic import BaseModel
 
 from server.errors import APIError
 from server.schemas import CheckOptions
+from services.fetch_source_probe import unavailable_message
 from services.order_fetch import FetchAlreadyRunning
 
 logger = logging.getLogger("image_magic.order_fetch.api")
@@ -49,6 +50,17 @@ def _auto_service(request: Request) -> Any:
     return service
 
 
+def source_availability(service: Any) -> dict[str, Any]:
+    """``sources`` и ``source_message`` из кэша пробы: без ожидания сетевой папки."""
+    status = getattr(service, "source_status", None)
+    sources = list(status()) if callable(status) else []
+    down = [item for item in sources if item.get("available") is False]
+    return {
+        "sources": sources,
+        "source_message": " ".join(unavailable_message(item) for item in down),
+    }
+
+
 def create_order_fetch_router(
     *,
     protected: Callable[..., Any],
@@ -75,12 +87,19 @@ def create_order_fetch_router(
 
     @router.get("/api/order-fetch", dependencies=[Depends(protected)])
     def order_fetch_status(request: Request) -> dict[str, Any]:
-        snapshot = _service(request).status()
-        return snapshot if snapshot is not None else {"state": "idle"}
+        service = _service(request)
+        snapshot = service.status()
+        data = dict(snapshot) if snapshot is not None else {"state": "idle"}
+        data.update(source_availability(service))
+        return data
 
     @router.get("/api/order-fetch/auto", dependencies=[Depends(protected)])
     def auto_fetch_status(request: Request) -> dict[str, Any]:
-        return _auto_service(request).snapshot()
+        data = dict(_auto_service(request).snapshot())
+        fetch = getattr(request.app.state, "order_fetch_service", None)
+        if fetch is not None:
+            data.update(source_availability(fetch))
+        return data
 
     @router.put("/api/order-fetch/auto", dependencies=[Depends(protected)])
     def auto_fetch_switch(request: Request, body: AutoFetchRequest) -> dict[str, Any]:

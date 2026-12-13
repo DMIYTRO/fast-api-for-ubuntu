@@ -417,6 +417,10 @@ class Settings:
     # Окно стабильности исходника (с): последний stat — не раньше, чем через столько
     # секунд после stat сканирования (атрибуты CIFS кэшируются).
     fetch_stable_seconds: float = 2.0
+    # Жёсткий таймаут проверки доступности сетевых папок (services/fetch_source_probe.py)
+    # и сканирования одного маршрута: «мёртвый» CIFS не вешает задачу.
+    fetch_probe_timeout_seconds: float = 5.0
+    fetch_scan_timeout_seconds: float = 60.0
     # None — <log_dir>/order-fetch.log.
     fetch_log: Path | None = None
     # Таймер «Получить заказ» (services/auto_fetch.py): интервал от начала цикла до начала
@@ -746,6 +750,12 @@ class Settings:
             fetch_retries=_env_int("IMAGE_MAGIC_FETCH_RETRIES", 3, minimum=0, maximum=10),
             fetch_stable_seconds=_env_float(
                 "IMAGE_MAGIC_FETCH_STABLE_SECONDS", 2.0, minimum=0.0, maximum=600.0
+            ),
+            fetch_probe_timeout_seconds=_env_float(
+                "IMAGE_MAGIC_FETCH_PROBE_TIMEOUT_SECONDS", 5.0, minimum=0.5, maximum=120.0
+            ),
+            fetch_scan_timeout_seconds=_env_float(
+                "IMAGE_MAGIC_FETCH_SCAN_TIMEOUT_SECONDS", 60.0, minimum=1.0, maximum=3600.0
             ),
             fetch_log=(
                 Path(os.environ["IMAGE_MAGIC_FETCH_LOG"].strip()).expanduser()

@@ -19,7 +19,7 @@ import KitPreviewGallery from "../components/KitPreviewGallery.vue";
 import ActionBar from "../components/ActionBar.vue";
 import { actionToast } from "../components/actionResult.js";
 import { printSummaryView } from "../stores/printSummary.js";
-import { autoFetchLabel, isFetchRunning, summarizeFetch } from "../services/orderFetch.js";
+import { autoFetchLabel, isFetchRunning, sourceUnavailableMessage, summarizeFetch } from "../services/orderFetch.js";
 
 const auth = useAuthStore(); const checks = useChecksStore(); const kits = useKitsStore(); const orderFetch = useOrderFetchStore(); const autoFetch = useAutoFetchStore(); const router = useRouter();
 const actionBusy = ref(false); const toast = ref("");
@@ -178,7 +178,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AppHeader :path="checks.activeRun?.input_path || checks.config?.default_input_path" :status="checks.activeRun?.status" :connection="checks.connection" show-fetch :fetch-busy="orderFetch.busy || !!fetchJobToCheck || checks.loading" :show-auto-fetch="autoFetch.available" :auto-fetch-on="autoFetch.enabled" :auto-fetch-busy="autoFetch.switching" :auto-fetch-label="autoLabel" :auto-fetch-interval="autoFetch.intervalSeconds" @auto-fetch-interval="autoFetch.setInterval($event)" @new-check="checks.drawerOpen = true" @fetch-orders="fetchOrders" @toggle-auto-fetch="toggleAutoFetch" @logout="logout" />
+  <AppHeader :path="checks.activeRun?.input_path || checks.config?.default_input_path" :status="checks.activeRun?.status" :connection="checks.connection" show-fetch :fetch-busy="orderFetch.busy || !!fetchJobToCheck || checks.loading" :fetch-warning="orderFetch.running ? '' : sourceUnavailableMessage(orderFetch.snapshot, autoFetch.snapshot)" :show-auto-fetch="autoFetch.available" :auto-fetch-on="autoFetch.enabled" :auto-fetch-busy="autoFetch.switching" :auto-fetch-label="autoLabel" :auto-fetch-interval="autoFetch.intervalSeconds" @auto-fetch-interval="autoFetch.setInterval($event)" @new-check="checks.drawerOpen = true" @fetch-orders="fetchOrders" @toggle-auto-fetch="toggleAutoFetch" @logout="logout" />
   <main class="dashboard">
     <div v-if="checks.error" class="page-error" role="alert">{{ checks.error }} <button @click="checks.initialize()">Повторить</button></div>
     <OrderFetch />

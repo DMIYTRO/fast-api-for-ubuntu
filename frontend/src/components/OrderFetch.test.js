@@ -4,7 +4,7 @@ import { createPinia, setActivePinia } from "pinia";
 import OrderFetch from "./OrderFetch.vue";
 import AppHeader from "./AppHeader.vue";
 import { ApiError } from "../services/api.js";
-import { fetchProgressLabel, formatDuration, formatMb, orderFetchApi, summarizeFetch } from "../services/orderFetch.js";
+import { autoFetchLabel, fetchProgressLabel, formatDuration, formatMb, orderFetchApi, sourceUnavailableMessage, summarizeFetch } from "../services/orderFetch.js";
 import { ALREADY_RUNNING_MESSAGE, ORDER_FETCH_POLL_MS, useOrderFetchStore } from "../stores/orderFetch.js";
 
 const MB = 1024 * 1024;
@@ -289,5 +289,48 @@ describe("OrderFetch panel and header button", () => {
     await flush();
     expect(panel.querySelector(".run-progress-label").textContent).toContain("завершилось с ошибкой");
     expect(panel.querySelector(".order-fetch-problems li").textContent).toBe("order.pdf — Metadata недоступна");
+  });
+});
+
+describe("source unavailable", () => {
+  const MESSAGE = "Сетевая папка \\\\10.20.2.20\\a (/mnt/work20) недоступна: нет ответа от сервера. Проверьте, что сервер включён и в сети; заказы не получены.";
+
+  it("shows a red banner when the last job ended with source_unavailable", async () => {
+    const store = useOrderFetchStore();
+    store.snapshot = {
+      job_id: "j1", state: "source_unavailable", message: MESSAGE,
+      result: { moved: [], copied: [], skipped: [], failed: [], source_errors: [{ source: "/mnt/work20/x", message: MESSAGE, code: "source_unavailable", severity: "error" }] },
+    };
+    store.visible = true;
+    const host = mount(OrderFetch);
+    await flush();
+    const banners = host.querySelectorAll(".order-fetch-banner");
+    expect(banners).toHaveLength(1);
+    expect(banners[0].textContent).toBe(MESSAGE);
+    expect(banners[0].getAttribute("role")).toBe("alert");
+    expect(host.querySelector(".order-fetch-source")).toBeNull();
+    expect(host.textContent).toContain("Заказы не получены: сетевая папка недоступна");
+  });
+
+  it("shows the banner from live source status even without a job", async () => {
+    const store = useOrderFetchStore();
+    store.snapshot = { state: "idle", sources: [{ path: "/mnt/work20", available: false }], source_message: MESSAGE };
+    const host = mount(OrderFetch);
+    await flush();
+    expect(host.querySelector(".order-fetch-banner")?.textContent).toBe(MESSAGE);
+    expect(sourceUnavailableMessage({ state: "idle", source_message: "" })).toBe("");
+  });
+
+  it("labels the timer blocker", () => {
+    expect(autoFetchLabel({ enabled: true, state: "blocked", blocker: "source_unavailable", next_due_in: 120 }))
+      .toBe("0:00 · сетевая папка недоступна");
+  });
+
+  it("warns on the header fetch button", async () => {
+    const host = mount(AppHeader, { showFetch: true, fetchWarning: MESSAGE });
+    await flush();
+    const button = host.querySelector(".order-fetch-button");
+    expect(button.classList.contains("order-fetch-button-warning")).toBe(true);
+    expect(button.getAttribute("title")).toBe(MESSAGE);
   });
 });

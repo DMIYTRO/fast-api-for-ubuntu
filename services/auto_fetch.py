@@ -54,6 +54,9 @@ BLOCKER_RUN = "run"
 BLOCKER_FILES = "files"
 BLOCKER_MANUAL_FETCH = "manual_fetch"
 BLOCKER_FOLDER = "folder_unreadable"
+# Сетевая папка-источник (или назначение) не отвечает: таймер включён, повтор — через паузу.
+BLOCKER_SOURCE = "source_unavailable"
+SOURCE_UNAVAILABLE_STATE = "source_unavailable"
 
 
 class AutoFetchService:
@@ -72,6 +75,7 @@ class AutoFetchService:
         submit_check: Callable[[dict[str, Any]], dict[str, Any]],
         count_files: Callable[[dict[str, Any]], int],
         run_unsettled: Callable[[], bool],
+        source_status: Callable[[], list[dict[str, Any]]] | None = None,
         interval_seconds: float = DEFAULT_INTERVAL_SECONDS,
         tick_seconds: float = DEFAULT_TICK_SECONDS,
         clock: Callable[[], float] = time.monotonic,
@@ -81,6 +85,7 @@ class AutoFetchService:
         self._submit_check = submit_check
         self._count_files = count_files
         self._run_unsettled = run_unsettled
+        self._source_status = source_status
         self.interval_seconds = max(0.0, float(interval_seconds))
         self._state_path = Path(state_path) if state_path else None
         saved = self._load_interval()
@@ -102,6 +107,8 @@ class AutoFetchService:
         self._pending_files: int | None = None
         self._error: str | None = None
         self._last_cycle: dict[str, Any] | None = None
+        # Сетевая папка недоступна: блокер держится всю паузу до следующей попытки.
+        self._source_down = False
         # (state, blocker) последней записанной в журнал строки ``auto_fetch.state``
         self._logged_state: tuple[str, str | None] = ("off", None)
 
@@ -241,11 +248,14 @@ class AutoFetchService:
             return
         now = self._clock()
         if self._last_started is not None and now < self._last_started + self.interval_seconds:
-            self._blocker = None
+            self._blocker = BLOCKER_SOURCE if self._source_down else None
             return
         blocker = self._gate_locked()
         self._blocker = blocker
-        if blocker is None:
+        if blocker == BLOCKER_SOURCE:
+            # Повтор — через паузу, как после пустой попытки; таймер остаётся включённым.
+            self._last_started = now
+        elif blocker is None:
             self._begin_cycle_locked(now)
 
     # ------------------------------------------------------------------- cycle
@@ -265,8 +275,27 @@ class AutoFetchService:
         self._pending_files = files
         if files:
             return BLOCKER_FILES
+        down = self._unavailable_sources()
+        if down:
+            self._source_down = True
+            self._error = " ".join(down)
+            return BLOCKER_SOURCE
+        self._source_down = False
         self._error = None
         return None
+
+    def _unavailable_sources(self) -> list[str]:
+        """Сообщения о недоступных папках из кэша пробы (никогда не ждёт сеть)."""
+        if self._source_status is None:
+            return []
+        from services.fetch_source_probe import unavailable_message
+
+        try:
+            sources = list(self._source_status() or [])
+        except Exception:  # noqa: BLE001 — проба не должна ломать таймер
+            logger.exception("auto_fetch.source_status_failed")
+            return []
+        return [unavailable_message(item) for item in sources if item.get("available") is False]
 
     def _begin_cycle_locked(self, now: float) -> None:
         try:
@@ -318,6 +347,18 @@ class AutoFetchService:
         self._last_cycle = cycle
         if mine and snapshot.get("state") == "failed":
             cycle["error"] = snapshot.get("error") or snapshot.get("message") or ""
+        if mine and snapshot.get("state") == SOURCE_UNAVAILABLE_STATE:
+            # Задача ничего не получила: файлов в папке не прибавилось, повтор через паузу.
+            message = snapshot.get("message") or "Сетевая папка недоступна"
+            self._phase = PHASE_IDLE
+            self._source_down = True
+            self._blocker = BLOCKER_SOURCE
+            self._error = message
+            cycle["outcome"] = SOURCE_UNAVAILABLE_STATE
+            cycle["error"] = message
+            logger.warning("auto_fetch.source_unavailable job_id=%s %s", self._job_id, message)
+            return
+        self._source_down = False
         try:
             files = int(self._count_files(self._options or {}))
         except Exception as exc:  # noqa: BLE001

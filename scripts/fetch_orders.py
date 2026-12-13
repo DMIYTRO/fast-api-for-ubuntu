@@ -13,6 +13,7 @@ import argparse
 import dataclasses
 import json
 import logging
+import os
 from pathlib import Path
 import sys
 import threading
@@ -21,12 +22,15 @@ if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from server.settings import Settings
+from services.fetch_source_probe import SourceProbe, unavailable_message
 from services.order_fetch import (
     MODES,
     FetchConfigError,
     FetchProgress,
     fetch_config_from_settings,
+    STATE_SOURCE_UNAVAILABLE,
     parse_routes,
+    probe_targets,
     run_fetch,
     scan_fetch,
 )
@@ -85,9 +89,17 @@ def main(argv: list[str] | None = None) -> int:
             if settings.sborka_enabled and (settings.fetch_exclude_rework or settings.fetch_exclude_postpress)
             else None
         )
-        config = fetch_config_from_settings(settings, order_info_fetcher=fetcher)
+        probe = SourceProbe(timeout=settings.fetch_probe_timeout_seconds, cache_seconds=0)
+        config = fetch_config_from_settings(settings, order_info_fetcher=fetcher, probe=probe)
         if args.dry_run:
-            plan = scan_fetch(dataclasses.replace(config, log_path=None))
+            down = [item for item in probe.check(probe_targets(config)) if item.available is False]
+            if down:
+                for item in down:
+                    print(unavailable_message(item), file=sys.stderr)
+                return 3
+            plan = scan_fetch(
+                dataclasses.replace(config, log_path=None), route_timeout=config.scan_timeout_seconds
+            )
     except (FetchConfigError, ValueError) as exc:
         print(f"Ошибка конфигурации: {exc}", file=sys.stderr)
         return 2
@@ -131,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
     if sys.stderr.isatty():
         print(file=sys.stderr)
     data = result.as_dict()
+    if progress.snapshot()["state"] == STATE_SOURCE_UNAVAILABLE:
+        print(progress.snapshot().get("message") or "Сетевая папка недоступна", file=sys.stderr)
+        return 3
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=2))
     else:
@@ -149,4 +164,8 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    code = main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # os._exit: поток пробы, зависший на «мёртвом» CIFS, не держит выход процесса.
+    os._exit(code)

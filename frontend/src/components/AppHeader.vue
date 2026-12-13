@@ -1,7 +1,7 @@
 <script setup>
 // showFetch/fetchBusy — кнопка «Получить заказ» (только на рабочем пульте, см. OrderFetch.vue).
 // autoFetch* — кнопка-переключатель таймера «Получить заказ» (stores/autoFetch.js) и его подпись.
-const props = defineProps({ path: String, status: String, connection: String, showFetch: Boolean, fetchBusy: Boolean, showAutoFetch: Boolean, autoFetchOn: Boolean, autoFetchBusy: Boolean, autoFetchLabel: String, autoFetchInterval: Number });
+const props = defineProps({ path: String, status: String, connection: String, showFetch: Boolean, fetchBusy: Boolean, fetchWarning: String, showAutoFetch: Boolean, autoFetchOn: Boolean, autoFetchBusy: Boolean, autoFetchLabel: String, autoFetchInterval: Number });
 const emit = defineEmits(["new-check", "fetch-orders", "toggle-auto-fetch", "auto-fetch-interval", "logout"]);
 import { theme, toggleTheme } from "../theme.js";
 
@@ -36,7 +36,7 @@ const labels = { queued: "В очереди", running: "Проверка идё�
     </div>
     <div class="header-actions">
       <RouterLink class="button ghost small" to="/history">История</RouterLink>
-      <button v-if="showFetch" class="button ghost small order-fetch-button" type="button" :disabled="fetchBusy" :aria-busy="fetchBusy" title="Получить файлы в рабочую папку и запустить проверку" @click="$emit('fetch-orders')">Получить заказ</button>
+      <button v-if="showFetch" class="button ghost small order-fetch-button" type="button" :class="{ 'order-fetch-button-warning': fetchWarning }" :disabled="fetchBusy" :aria-busy="fetchBusy" :title="fetchWarning || 'Получить файлы в рабочую папку и запустить проверку'" @click="$emit('fetch-orders')">Получить заказ</button>
       <span v-if="showAutoFetch && autoFetchOn && autoFetchLabel" class="auto-fetch-status" role="status" :title="autoFetchLabel">{{ autoFetchLabel }}</span>
       <label v-if="showAutoFetch" class="auto-fetch-interval" title="Пауза между попытками получить заказы, когда новых файлов нет (1–1440 мин)">
         <input type="number" min="1" max="1440" step="1" :value="autoFetchInterval ? Math.round(autoFetchInterval / 60) : ''" :disabled="autoFetchBusy" aria-label="Интервал таймера, минут" @change="onInterval" @keydown.enter="$event.target.blur()" /> мин

@@ -15,6 +15,21 @@ export const orderFetchApi = {
 
 export const FETCH_RUNNING_STATES = ["scanning", "copying"];
 export const isFetchRunning = (snapshot) => FETCH_RUNNING_STATES.includes(snapshot?.state);
+// Задача закончилась сразу: сетевая папка (источник или назначение) не ответила.
+export const SOURCE_UNAVAILABLE_STATE = "source_unavailable";
+export const FETCH_FINISHED_STATES = ["done", "failed", "cancelled", SOURCE_UNAVAILABLE_STATE];
+export const SOURCE_UNAVAILABLE_FALLBACK = "Сетевая папка недоступна: нет ответа от сервера. Проверьте, что сервер включён и в сети; заказы не получены.";
+
+// Текст красного баннера: сейчас недоступно (кэш пробы на сервере) или так закончилась последняя задача.
+export function sourceUnavailableMessage(...snapshots) {
+  for (const snapshot of snapshots) {
+    if (snapshot?.source_message) return snapshot.source_message;
+  }
+  for (const snapshot of snapshots) {
+    if (snapshot?.state === SOURCE_UNAVAILABLE_STATE) return snapshot.message || SOURCE_UNAVAILABLE_FALLBACK;
+  }
+  return "";
+}
 
 const MB = 1024 * 1024;
 const count = (value) => {
@@ -109,11 +124,14 @@ export function summarizeFetch(snapshot) {
     if (result.bytes_per_second != null) parts.push(`${formatMb(result.bytes_per_second)} МБ/с`);
   }
 
-  const failedState = snapshot?.state === "failed";
+  const unavailable = snapshot?.state === SOURCE_UNAVAILABLE_STATE;
+  const failedState = snapshot?.state === "failed" || unavailable;
   const cancelled = snapshot?.state === "cancelled";
   const empty = !moved.length && !copied.length && !diverted.length && !skipped.length && !failed.length;
   let headline = parts.join(" · ");
-  if (failedState) {
+  if (unavailable) {
+    headline = "Заказы не получены: сетевая папка недоступна";
+  } else if (failedState) {
     const reason = snapshot?.error || snapshot?.message || result.error || "";
     headline = `Получение заказов завершилось с ошибкой${reason ? `: ${reason}` : ""}`;
   } else if (cancelled) {
@@ -124,6 +142,7 @@ export function summarizeFetch(snapshot) {
 
   return {
     headline,
+    unavailable,
     ok: !failedState && !cancelled && !failed.length && !sourceErrors.length && !copiedWithIssue.length,
     moved: moved.length,
     copied: copied.length,
@@ -163,6 +182,7 @@ export function autoFetchBlockerText(snapshot) {
     }
     case "manual_fetch": return "ждёт: идёт получение";
     case "folder_unreadable": return "папка недоступна";
+    case "source_unavailable": return "сетевая папка недоступна";
     default: return "ждёт";
   }
 }
