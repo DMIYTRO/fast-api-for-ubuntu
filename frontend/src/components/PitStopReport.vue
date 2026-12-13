@@ -7,7 +7,8 @@ const props = defineProps({
   pitstop: { type: Object, required: true },
   sectionTitle: { type: String, default: "Проверка PDF" },
 });
-const expanded = ref(false);
+// null — оператор ещё не нажимал кнопку: список открыт при жёлтом и красном статусе.
+const toggled = ref(null);
 const counts = computed(() => props.pitstop.counts || {});
 // Без находок, добавленных исправлением Callas; counts/verdict бэкенд уже скорректировал.
 const issues = computed(() => visiblePitStopIssues(props.pitstop.issues));
@@ -44,6 +45,7 @@ const title = computed(() => {
   if (verdict.value === "warning") return "PitStop: есть предупреждения";
   return "PDF прошёл PitStop";
 });
+const expanded = computed(() => toggled.value ?? ["warning", "error"].includes(tone.value));
 const reportUrls = computed(() => {
   const reports = props.pitstop.reports || {};
   return {
@@ -88,7 +90,7 @@ const profileLabel = computed(() => {
     </dl>
 
     <p v-if="policyNote" class="pitstop-policy-note">{{ policyNote }}</p>
-    <button v-if="issues.length" type="button" class="pitstop-toggle" @click="expanded = !expanded">
+    <button v-if="issues.length" type="button" class="pitstop-toggle" @click="toggled = !expanded">
       {{ expanded ? "Скрыть проблемы" : `Показать проблемы (${groupedIssues.length})` }}
     </button>
     <ul v-if="expanded" class="pitstop-issues">

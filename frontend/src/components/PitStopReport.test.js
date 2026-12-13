@@ -22,9 +22,6 @@ describe("PitStopReport issue grouping", () => {
     issues.push({ severity: "warning", action_id: 1001, message: "Font not embedded", locations: [{ page: 2, bbox: {} }] });
     const host = mount({ execution_status: "completed", verdict: "error", counts: { errors: 12, warnings: 1 }, issues });
     await nextTick();
-    expect(host.querySelector(".pitstop-toggle").textContent).toContain("(2)");
-    host.querySelector(".pitstop-toggle").click();
-    await nextTick();
     const items = [...host.querySelectorAll(".pitstop-issues li")];
     expect(items).toHaveLength(2);
     expect(items[0].textContent).toContain("RGB color is used");
@@ -68,9 +65,6 @@ describe("PitStopReport fix baseline", () => {
   it("keeps visible issues next to a hidden one", async () => {
     const host = mount({ execution_status: "completed", verdict: "error", counts: { errors: 1, warnings: 0 }, issues: [hiddenIssue, font] });
     await nextTick();
-    expect(host.querySelector(".pitstop-toggle").textContent).toContain("(1)");
-    host.querySelector(".pitstop-toggle").click();
-    await nextTick();
     const items = [...host.querySelectorAll(".pitstop-issues li")];
     expect(items).toHaveLength(1);
     expect(items[0].textContent).toContain("Font not embedded");
@@ -78,8 +72,6 @@ describe("PitStopReport fix baseline", () => {
 
   it("shows only the client's count for a partially introduced issue", async () => {
     const host = mount({ execution_status: "completed", verdict: "warning", counts: { errors: 0, warnings: 1 }, issues: [partialIssue] });
-    await nextTick();
-    host.querySelector(".pitstop-toggle").click();
     await nextTick();
     const text = host.querySelector(".pitstop-issues").textContent;
     expect(text).toContain("Transparency found (168x on pages 1-2)");
@@ -90,8 +82,6 @@ describe("PitStopReport fix baseline", () => {
   it("renders a DTO without baseline fields exactly as before", async () => {
     const issue = { severity: "warning", action_id: 2079, occurrences: 1670, message: "Clipping objects found (1670x on pages 1-2)", locations: [{ page: 1, bbox: {} }] };
     const host = mount({ execution_status: "completed", verdict: "warning", counts: { errors: 0, warnings: 1 }, issues: [issue] });
-    await nextTick();
-    host.querySelector(".pitstop-toggle").click();
     await nextTick();
     const items = [...host.querySelectorAll(".pitstop-issues li")];
     expect(items).toHaveLength(1);
@@ -120,8 +110,6 @@ describe("PitStopReport check policy", () => {
   it("hints that an unclassified issue needs a category", async () => {
     const host = mount({ execution_status: "completed", verdict: "warning", check_policy: "basic", counts: { warnings: 1 }, issues: [unclassified] });
     await nextTick();
-    host.querySelector(".pitstop-toggle").click();
-    await nextTick();
     const item = host.querySelector(".pitstop-issues li");
     expect(item.textContent).toContain("новая проверка: не классифицирована");
     expect(item.textContent).not.toContain("не влияет на статус");
@@ -130,9 +118,29 @@ describe("PitStopReport check policy", () => {
   it("shows no policy notes for full checks and old reports", async () => {
     const host = mount({ execution_status: "completed", verdict: "error", counts: { errors: 1 }, issues: [{ severity: "error", action_id: 1, message: "Bad", locations: [] }] });
     await nextTick();
-    host.querySelector(".pitstop-toggle").click();
-    await nextTick();
     expect(host.querySelector(".policy-note")).toBeNull();
     expect(host.querySelector(".pitstop-policy-note")).toBeNull();
+  });
+});
+
+describe("PitStopReport default expansion", () => {
+  const issue = { severity: "warning", action_id: 1001, message: "Font not embedded", locations: [] };
+
+  it.each(["warning", "error"])("opens the issues of a %s report and lets the operator hide them", async (verdict) => {
+    const host = mount({ execution_status: "completed", verdict, issues: [issue] });
+    await nextTick();
+    expect(host.querySelectorAll(".pitstop-issues li")).toHaveLength(1);
+    host.querySelector(".pitstop-toggle").click();
+    await nextTick();
+    expect(host.querySelector(".pitstop-issues")).toBeNull();
+  });
+
+  it("keeps the issues of a passed report closed", async () => {
+    const host = mount({ execution_status: "completed", verdict: "passed", issues: [{ ...issue, severity: "information" }] });
+    await nextTick();
+    expect(host.querySelector(".pitstop-issues")).toBeNull();
+    host.querySelector(".pitstop-toggle").click();
+    await nextTick();
+    expect(host.querySelectorAll(".pitstop-issues li")).toHaveLength(1);
   });
 });
