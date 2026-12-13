@@ -5,12 +5,14 @@ from dataclasses import dataclass
 import hashlib
 import logging
 import os
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 import pikepdf as pdf
 
+from core.share_tempdir import share_temp_dir
 from .color_conversion import CallasRgbToCmykConverter
 
 PROFILE = "Convert colors/Convert registration color to CMYK black only"
@@ -99,7 +101,7 @@ def correct_registration(path: Path, client: Any, label: str) -> list[dict]:
     """Keep the working PDF unchanged unless the selective rewrite verifies."""
     records = []
     try:
-        with TemporaryDirectory(dir=path.parent) as tmp, pdf.open(path) as doc:
+        with TemporaryDirectory(prefix="reg-black-") as tmp, pdf.open(path) as doc:
             plans = {}
             for number, page in enumerate(doc.pages, 1):
                 colors = page.Resources.get("/ColorSpace", {})
@@ -118,10 +120,14 @@ def correct_registration(path: Path, client: Any, label: str) -> list[dict]:
                                         target_cmyk=[0, 0, 0, 100], status="failed"))
             if not plans:
                 return []
-            before = _sha(path)
+            # SMB can refresh the mtime of a freshly merged PDF mid-job. Keep
+            # Callas' input stable without relaxing its source integrity check.
+            snapshot = Path(tmp) / "combined.pdf"
+            shutil.copyfile(path, snapshot)
+            before = _sha(snapshot)
             reference = Path(tmp) / "reference.pdf"
             result = Path(tmp) / "verified.pdf"
-            summary = CallasRgbToCmykConverter(client, PROFILE)(path, reference, label)
+            summary = CallasRgbToCmykConverter(client, PROFILE)(snapshot, reference, label)
             if summary.get("errors") or summary.get("fixups_failed"):
                 raise ValueError("Ошибка профиля Callas")
             # The stock profile also enables stroke overprint and changes unrelated
@@ -145,7 +151,13 @@ def correct_registration(path: Path, client: Any, label: str) -> list[dict]:
                     if pdf.unparse_content_stream(pdf.parse_content_stream(check.pages[number-1])) != pdf.unparse_content_stream(commands):
                         raise ValueError("Проверка потока PDF не пройдена")
             after = _sha(result)
-            os.replace(result, path)
+            doc.close()
+            with share_temp_dir(prefix=".revision-reg-", dir=path.parent) as staging:
+                staged = Path(staging) / "verified.pdf"
+                shutil.copyfile(result, staged)
+                if _sha(staged) != after or _sha(path) != before:
+                    raise ValueError("Содержимое PDF изменилось во время обработки меток")
+                os.replace(staged, path)
             for record in records:
                 record.update(status="applied", before_sha256=before, after_sha256=after)
     except Exception:

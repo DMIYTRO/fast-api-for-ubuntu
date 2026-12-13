@@ -126,3 +126,26 @@ def test_production_build_records_only_published_marks(tmp_path, monkeypatch):
     assert observed == [True, True]
     assert item.processing_actions[0]["status"] == "applied"
     assert output.exists() and original.read_bytes() == before
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_smb_timestamp_refresh_vs_content_change(tmp_path, monkeypatch, changed):
+    import os
+
+    path = tmp_path / "combined.pdf"
+    artwork(path)
+    original = path.read_bytes()
+
+    def during_job(self, source, target, label):
+        assert source != path and source.read_bytes() == original
+        if changed:
+            path.write_bytes(original + b"\n% newer revision")
+        else:
+            os.utime(path, (1000, 1000))
+        return reference(self, source, target, label)
+
+    monkeypatch.setattr(reg.CallasRgbToCmykConverter, "__call__", during_job)
+    action, = reg.correct_registration(path, object(), "test")
+    assert action["status"] == ("failed" if changed else "applied")
+    if changed:
+        assert path.read_bytes() == original + b"\n% newer revision"
