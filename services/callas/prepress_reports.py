@@ -159,6 +159,9 @@ KIND_WHITE = "white"
 KIND_SPOT = "spot"
 KIND_TECHNICAL = "technical_spot"
 KIND_UNKNOWN = "unknown"
+KIND_BLACK = "black"
+#: Ниже этой плотности чёрный — растяжка/плашка-тинт, её overprint остаётся предупреждением заказа.
+_SOLID = 0.9999
 
 _PROCESS_COLORANTS = frozenset({"cyan", "magenta", "yellow", "black"})
 _SPOT_TYPES = frozenset({"separation", "devicen", "nchannel"})
@@ -267,6 +270,24 @@ def _describe_values(kind: str, values: list[float] | None, channels: int) -> tu
     return "/".join(f"{value:g}" for value in values), False
 
 
+def _is_solid_black(kind: str, names: list[str], values: list[float] | None, channels: int) -> bool:
+    """Только чёрная краска 100 %: K100 (CMYK, ICC CMYK, DeviceN), сепарация Black, Gray 0 %."""
+    if values is None:
+        return False
+    lowered = kind.lower()
+    if lowered in _SPOT_TYPES:
+        if not names or len(names) != len(values):
+            return False
+        inks = {name.casefold(): value for name, value in zip(names, values)}
+        return (inks.pop("black", 0.0) >= _SOLID and set(inks) <= _PROCESS_COLORANTS
+                and all(value <= 0 for value in inks.values()))
+    if lowered == "devicecmyk" or (lowered == "iccbased" and channels == 4):
+        return len(values) == 4 and values[3] >= _SOLID and all(value <= 0 for value in values[:3])
+    if lowered in {"devicegray", "calgray"} or (lowered == "iccbased" and channels == 1):
+        return len(values) == 1 and values[0] <= 1 - _SOLID
+    return False
+
+
 def _classify_color(
     spaces: dict[str, dict[str, Any]],
     space_id: str | None,
@@ -290,6 +311,8 @@ def _classify_color(
             return KIND_TECHNICAL, text, names
         if values and all(value <= 0 for value in values):
             return KIND_WHITE, text, names
+        if _is_solid_black(kind, names, values, space["channels"]):
+            return KIND_BLACK, text, names
         if names and all(name.casefold() in _PROCESS_COLORANTS for name in names):
             return KIND_PROCESS, text, names
         return KIND_SPOT, text, names
@@ -298,6 +321,8 @@ def _classify_color(
     text = f"{color} ({where})" if color else where
     if kind.lower() == "pattern":
         return KIND_UNKNOWN, text, []
+    if _is_solid_black(kind, names, values, space["channels"]):
+        return KIND_BLACK, text, []
     return (KIND_WHITE if white else KIND_PROCESS), text, []
 
 
@@ -337,19 +362,21 @@ def overprint_report(root: ET.Element, ignore_spots: Iterable[str] = ()) -> dict
 
     Каждый ``<hit>`` — объект с overprint. Вид по цветовому пространству цвета объекта:
     ``technical_spot`` (Separation/DeviceN, все краски — технические, см.
-    ``services.overprint.is_technical_spot``), ``white`` (нулевые краски CMYK/спота, RGB 255/255/255,
+    ``services.overprint.is_technical_spot``), ``black`` (только чёрная краска 100 %), ``white`` (нулевые краски CMYK/спота, RGB 255/255/255,
     Gray 100%: объект пропадёт), ``process``, ``spot`` (нетехнический спот) и ``unknown``
-    (пространство не указано, например у части текстов). Блокирует всё, кроме ``technical_spot``.
+    (пространство не указано, например у части текстов). Блокирует всё, кроме ``technical_spot``
+    и ``black``.
     Хранятся только счётчики и до ``OVERPRINT_SAMPLE_LIMIT`` образцов, не все срабатывания.
     """
     ignore = tuple(ignore_spots)
     spaces = _colorspaces(root)
     image_spaces = _image_colorspaces(root)
-    by_kind = {KIND_PROCESS: 0, KIND_WHITE: 0, KIND_SPOT: 0, KIND_TECHNICAL: 0, KIND_UNKNOWN: 0}
+    by_kind = {KIND_PROCESS: 0, KIND_WHITE: 0, KIND_SPOT: 0, KIND_TECHNICAL: 0, KIND_UNKNOWN: 0, KIND_BLACK: 0}
     per_page: dict[int, dict[str, int]] = {}
     blocking_samples: dict[str, None] = {}
     white_samples: dict[str, None] = {}
     technical_samples: dict[str, None] = {}
+    black_samples: dict[str, None] = {}
     colorants: dict[str, None] = {}
     technical_colorants: dict[str, None] = {}
     count = processed = 0
@@ -366,8 +393,9 @@ def overprint_report(root: ET.Element, ignore_spots: Iterable[str] = ()) -> dict
                 for space_id, values in _hit_colors(hit, image_spaces)
             ]
             # объект блокирует, если хоть один его цвет с overprint не технический
-            blocking = [item for item in classified if item[0] != KIND_TECHNICAL]
-            kind, text, names = (blocking or classified)[0]
+            blocking = [item for item in classified if item[0] not in (KIND_TECHNICAL, KIND_BLACK)]
+            black = [item for item in classified if item[0] == KIND_BLACK]
+            kind, text, names = (blocking or black or classified)[0]
             label = _HIT_LABELS.get(hit_type, _attr(hit, "type") or "Объект")
             text = f"{label} {text}" + (f", стр. {page}" if page else "")
             for item in classified:
@@ -376,12 +404,16 @@ def overprint_report(root: ET.Element, ignore_spots: Iterable[str] = ()) -> dict
                     target.setdefault(name, None)
         by_kind[kind] += 1
         bucket = per_page.setdefault(page or 0, {"blocking": 0, "technical": 0})
-        bucket["technical" if kind == KIND_TECHNICAL else "blocking"] += 1
+        group = {KIND_TECHNICAL: "technical", KIND_BLACK: "black"}.get(kind, "blocking")
+        bucket[group] = bucket.get(group, 0) + 1
         if not text:
             continue
         if kind == KIND_TECHNICAL:
             if len(technical_samples) < OVERPRINT_SAMPLE_LIMIT:
                 technical_samples.setdefault(text, None)
+        elif kind == KIND_BLACK:
+            if len(black_samples) < OVERPRINT_SAMPLE_LIMIT:
+                black_samples.setdefault(text, None)
         elif kind == KIND_WHITE:
             if len(white_samples) < OVERPRINT_SAMPLE_LIMIT:
                 white_samples.setdefault(f"{text} — {WHITE_OVERPRINT_NOTE}", None)
@@ -392,10 +424,13 @@ def overprint_report(root: ET.Element, ignore_spots: Iterable[str] = ()) -> dict
         "count": count,
         "pages": sorted(page for page in per_page if page),
         "by_kind": by_kind,
-        "blocking_count": count - technical,
+        "blocking_count": count - technical - by_kind[KIND_BLACK],
         "blocking_pages": sorted(page for page, value in per_page.items() if page and value["blocking"]),
         "technical_count": technical,
         "technical_pages": sorted(page for page, value in per_page.items() if page and value["technical"]),
+        "black_count": by_kind[KIND_BLACK],
+        "black_pages": sorted(page for page, value in per_page.items() if page and value.get("black")),
+        "black_samples": list(black_samples),
         "per_page": {str(page): value for page, value in sorted(per_page.items()) if page},
         "colorants": list(colorants),
         "technical_colorants": list(technical_colorants),

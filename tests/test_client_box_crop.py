@@ -149,8 +149,20 @@ def test_scaled_size_correction_cannot_be_accepted(tmp_path):
     assert service.decide(source, "reject")["status"] == "rejected"
 
 
-@pytest.mark.parametrize("marked, mismatch", [(True, True), (False, True), (True, False)])
-def test_client_box_crop_requires_review_for_wrong_no_scale_sheet(tmp_path, marked, mismatch):
+_CUT = (3, 8, 3, 8)
+
+
+@pytest.mark.parametrize("marked, boxes, flagged", [
+    # 26383176: все рамки согласны с заказанным размером — лист больше формата не ошибка.
+    (True, {"CropBox": _CUT, "BleedBox": _CUT, "TrimBox": _CUT}, False),
+    (True, {"BleedBox": _CUT}, False),
+    (True, {"BleedBox": _CUT, "TrimBox": (5, 10, 5, 10)}, False),  # TrimBox внутри на вылет
+    (True, {"BleedBox": _CUT, "CropBox": (1, 1, 1, 1)}, True),
+    (True, {"BleedBox": _CUT, "TrimBox": (20, 20, 20, 20)}, True),
+    (True, {"BleedBox": _CUT, "CropBox": (6, 8, 0, 8)}, True),  # тот же размер, сдвинут
+    (False, {"BleedBox": _CUT, "CropBox": (1, 1, 1, 1)}, False),
+])
+def test_client_box_crop_is_flagged_only_when_boxes_conflict(tmp_path, marked, boxes, flagged):
     from services.batch_adapter import OrderArtifacts, completed_order_status
     from services.coordinator import _inspection_status
     from services.dto import order_check_to_dto
@@ -158,14 +170,14 @@ def test_client_box_crop_requires_review_for_wrong_no_scale_sheet(tmp_path, mark
 
     label = "(SRA3)_(434x314)" if marked else "(430x310)"
     source = tmp_path / f"15_KS(K)_{label}_1-0_L10_T1_(19554-26383176)_1.pdf"
-    _pdf(source, (320, 450) if mismatch else (314, 434), {"BleedBox": (3, 8, 3, 8)} if mismatch else {})
+    _pdf(source, (320, 450), boxes)
     processor = BatchProcessor(tmp_path, tmp_path / "PDF", pdf_resizer=lambda *args: None)
     order = processor.inspect_order_files([source])
     assert order.passed  # PDF можно собрать
-    assert order.files[0].needs_resample == mismatch
+    assert order.files[0].needs_resample
     status = completed_order_status(order, OrderArtifacts(pdf_kind="production"))
     dto = order_check_to_dto(order)
-    if marked and mismatch:
+    if flagged:
         assert status == dto["status"] == _inspection_status(order) == "error"
         assert folder_for_status(status) == "Failed"
         assert "320.0x450.0 → 314.0x434.0" in dto["errors"][0]

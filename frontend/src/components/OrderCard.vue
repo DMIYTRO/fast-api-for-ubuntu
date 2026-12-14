@@ -439,7 +439,7 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
       </section>
 
       <section class="inspection-column">
-        <InspectionTable :face="face === back ? null : face" :back="back" :fonts="fonts" :fonts-list="fontsList" />
+        <InspectionTable :face="face === back ? null : face" :back="back" :fonts="fonts" :fonts-list="fontsList" :errors="order.errors" />
 
         <div v-if="groupedErrors.length" class="issue-list errors">
           <strong>Ошибки проверки</strong>

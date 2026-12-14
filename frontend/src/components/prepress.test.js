@@ -271,6 +271,9 @@ describe("overprint notices", () => {
       { key: "overprint_failed", level: "warning", text: "Проверка overprint не выполнена: callas недоступен" },
     ]);
     expect(overprintNotices({ prepress: { overprint: { status: "skipped" } } })).toEqual([]);
+    expect(overprintNotices({ prepress: { overprint: { status: "ok", blocking_count: 0, black_count: 1, black_message: "Чёрный overprint: 1 объект" } } })).toEqual([
+      { key: "overprint_black", level: "warning", text: "Чёрный overprint: 1 объект" },
+    ]);
     expect(overprintNotices({})).toEqual([]);
     expect(isOverprintGroup({ code: "prepress:overprint:failed" })).toBe(true);
     expect(isOverprintGroup({ code: "action:2079" })).toBe(false);

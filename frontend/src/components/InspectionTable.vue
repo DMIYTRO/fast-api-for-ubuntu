@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref } from "vue";
 
-const props = defineProps({ face: Object, back: Object, fonts: Object, fontsList: String });
+const props = defineProps({ face: Object, back: Object, fonts: Object, fontsList: String, errors: Array });
 const onlyDifferences = ref(false);
 const sides = computed(() => props.back ? [props.face, props.back] : [props.face]);
 const labels = ["Face", "Back"];
@@ -33,6 +33,13 @@ function target(file, fallback) {
 function cell(value, difference = null) {
   return { value, difference };
 }
+// Обрезка по рамке клиента без масштаба — норма, а не расхождение (26383176),
+// если проверка не нашла противоречия между рамками PDF.
+function croppedByClientBox(file) {
+  return Boolean(file.size_fix?.auto)
+    && file.processing_actions?.some(action => action.pages?.some(page => page.client_box))
+    && !props.errors?.some(error => String(error).startsWith(`${file.name}: размер исходного PDF не совпадает`));
+}
 function size(file, expected) {
   if (file.resolution_specified === false) {
     return cell(file.assumed_size_mm
@@ -43,6 +50,9 @@ function size(file, expected) {
   if (!dimensions.every(valid)) return cell("—");
   const value = pair(dimensions);
   if (!expected) return cell(value);
+  if (croppedByClientBox(file)) {
+    return cell(`${value}\nобрезка → ${pair(file.size_fix.to_mm)}`, "");
+  }
   const delta = dimensions.map((n, i) => n - expected[i]);
   return cell(value, delta.some(n => Math.abs(n) > tolerance + 1e-6)
     ? delta.map(signed).join(" × ") + " мм" : "");

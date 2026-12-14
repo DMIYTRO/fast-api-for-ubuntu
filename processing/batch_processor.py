@@ -987,6 +987,30 @@ class BatchProcessor:
                 boxes[name] = box_insets_mm(tuple(mediabox), tuple(box))
         return boxes
 
+    def _client_boxes_conflict(self, check: FileCheck, plans: "dict[int, object]") -> bool:
+        """CropBox / BleedBox / TrimBox не согласуются с обрезкой по рамке клиента.
+
+        Каждая заданная (отличная от MediaBox) рамка сравнивается по краям с линией
+        обрезки; TrimBox может также отступать от неё внутрь на вылет.
+        """
+        tolerance = self.profile.metadata_tolerance_mm + SIZE_EPSILON_MM
+        bleed = self._bleed_mm(check)
+        for page in check.pdf_pages:
+            plan = plans.get(page.page_number)
+            if not getattr(plan, "client_box", None):
+                continue
+            cut = [-edge for edge in plan.edges_mm]
+            for name, insets in self._client_boxes(page).items():
+                if all(abs(inset) <= tolerance for inset in insets):
+                    continue
+                offsets = (0.0, bleed) if name == "TrimBox" else (0.0,)
+                if not any(
+                    all(abs(inset - edge - offset) <= tolerance for inset, edge in zip(insets, cut))
+                    for offset in offsets
+                ):
+                    return True
+        return False
+
     def _record_pdf_resize(self, check: FileCheck, plans: "dict[int, object]") -> None:
         plan = worst_plan(plans.values())
         if plan.decision == ResampleDecision.ACCEPT:
@@ -1020,9 +1044,9 @@ class BatchProcessor:
             # Вместо строки предупреждения — пометка коррекции (интерфейс показывает её значком).
             check.needs_resample = True
             check.size_fix = self._pdf_size_fix(check, auto=True)
-            # 26383176: рамка клиента позволяет обрезать PDF без масштаба, но
-            # исходный лист не того размера. Сборку оставляем для сверки превью.
-            if check.no_scale and any(getattr(p, "client_box", None) for p in plans.values()):
+            # Лист больше формата сам по себе не ошибка (26383176): обрезку по рамке
+            # клиента отмечаем, только когда рамки PDF противоречат друг другу.
+            if check.no_scale and self._client_boxes_conflict(check, plans):
                 check.pdf_size_mismatch = True
         else:
             details = self._pdf_resize_details(plans)

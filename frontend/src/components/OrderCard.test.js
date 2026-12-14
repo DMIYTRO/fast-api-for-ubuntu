@@ -834,3 +834,17 @@ it("показывает общую причину возврата только
   expect(main.querySelector(".return-summary").textContent).toContain(reason.text);
   expect(member.querySelector(".return-trigger")).toBeNull();
 });
+
+it("не считает расхождением обрезку по рамке клиента без ошибки проверки", () => {
+  const file = {
+    name: "a.pdf", side: "", expected_mm: [314, 434], actual_width_mm: 320, actual_height_mm: 450,
+    size_fix: { auto: true, to_mm: [314, 434] }, processing_actions: [{ pages: [{ client_box: "BleedBox" }] }],
+  };
+  const sizeRow = errors => mount({ order_id: "1", status: "warning", files: [file], errors })
+    .querySelector(".specs-table").rows[1];
+  const normal = sizeRow([]);
+  expect(normal.cells[2].textContent).toContain("обрезка → 314 × 434");
+  expect(normal.cells[3].textContent.trim()).toBe("✓");
+  const flagged = sizeRow(["a.pdf: размер исходного PDF не совпадает с ожидаемым. Проверьте обрезку."]);
+  expect(flagged.cells[3].textContent).toContain("+6 × +16 мм");
+});

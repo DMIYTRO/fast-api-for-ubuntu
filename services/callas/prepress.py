@@ -198,9 +198,21 @@ class PrepressAnalyzer:
                 f"{plural_ru(technical, 'объект', 'объекта', 'объектов')}, стр. {pages_text(report['technical_pages'])}. "
                 "Для белил, лака и контуров это норма, статус не меняется."
             )
+        black_message = None
+        black = report["black_count"]
+        if black:
+            samples = "; ".join(report["black_samples"])
+            black_message = (
+                f"Чёрный overprint: {black} {plural_ru(black, 'объект', 'объекта', 'объектов')}, "
+                f"стр. {pages_text(report['black_pages'])}"
+                + (f": {samples}" if samples else "")
+                + ". Для чёрного 100 % это норма, статус не меняется."
+            )
+            logger.warning("prepress.overprint_black label=%s objects=%s pages=%s",
+                                     label, black, report["black_pages"])
         return {
             "status": "ok", **report, "profile": self.overprint_profile,
-            "message": message, "technical_message": technical_message,
+            "message": message, "technical_message": technical_message, "black_message": black_message,
         }
 
     # -------------------------------------------------------------- all

@@ -435,8 +435,14 @@ def _overprint_entries(prepress: Mapping[str, Any]) -> list[dict[str, Any]]:
         return []
     blocking = block.get("blocking_count") if isinstance(block.get("blocking_count"), int) else 0
     technical = block.get("technical_count") if isinstance(block.get("technical_count"), int) else 0
+    black = block.get("black_count") if isinstance(block.get("black_count"), int) else 0
+    black_entries = [_entry(
+        KIND_ISSUE, "prepress:overprint:black", "callas", str(block.get("black_message") or f"Чёрный overprint: {black}"),
+        severity="warning", pages=block.get("black_pages"), count=black,
+        data={"samples": list(_list(block.get("black_samples"))) or None, "profile": block.get("profile")},
+    )] if black else []
     if not blocking and not technical:
-        return []
+        return black_entries
     data = {
         "by_kind": dict(_mapping(block.get("by_kind"))) or None,
         "blocking_count": blocking,
@@ -452,8 +458,8 @@ def _overprint_entries(prepress: Mapping[str, Any]) -> list[dict[str, Any]]:
         return [_entry(
             KIND_ISSUE, "prepress:overprint", "callas", str(block.get("message") or f"Overprint: {blocking}"),
             severity="warning", pages=block.get("blocking_pages"), count=blocking, data=data,
-        )]
-    return [_entry(
+        ), *black_entries]
+    return [*black_entries, _entry(
         KIND_ISSUE, "prepress:overprint", "callas", str(block.get("technical_message") or f"Overprint: {technical}"),
         severity="info", pages=block.get("technical_pages"), count=technical, data=data,
     )]

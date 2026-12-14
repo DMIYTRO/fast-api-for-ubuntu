@@ -50,11 +50,21 @@ def report_of(hits, spaces=None, ignore=IGNORE):
 
 
 # ----------------------------------------------------------------------------- parser
-def test_process_black_is_blocking_with_a_short_sample():
-    report = report_of([("Fill", 1, "CS1", [0.0, 0.0, 0.0, 1.0])])
-    assert report["count"] == 1 and report["blocking_count"] == 1 and report["blocking_pages"] == [1]
-    assert report["by_kind"]["process"] == 1
-    assert report["samples"] == ["Заливка K100 (DeviceCMYK), стр. 1"]
+def test_solid_black_is_reported_but_not_blocking():
+    report = report_of([("Fill", 1, "CS1", [0.0, 0.0, 0.0, 1.0]), ("Fill", 2, "CS6", [1.0]), ("Fill", 1, "CS9", [0.0])])
+    assert report["count"] == 3 and report["blocking_count"] == 0 and report["samples"] == []
+    assert report["black_count"] == 3 and report["black_pages"] == [1, 2]
+    assert report["black_samples"][0] == "Заливка K100 (DeviceCMYK), стр. 1"
+    assert overprint_status_effect({"overprint": {"status": "ok", **report}}) is None
+
+
+@pytest.mark.parametrize("space, values", [
+    ("CS1", [0.0, 0.0, 0.0, 0.5]), ("CS1", [0.6, 0.4, 0.4, 1.0]), ("CS6", [0.3]), ("CS9", [0.5]),
+    ("CS2", [0.0, 0.0, 0.0]),
+])
+def test_tints_rich_black_and_rgb_black_stay_blocking(space, values):
+    report = report_of([("Fill", 1, space, values)])
+    assert report["blocking_count"] == 1 and report["black_count"] == 0
 
 
 def test_rgb_white_is_blocking_and_flagged_as_disappearing():
@@ -87,8 +97,8 @@ def test_missing_gstate_and_text_without_colorspace_are_blocking():
 
 def test_text_colour_comes_from_textstate_and_icc_black_is_process():
     report = report_of([("TextFill", 1, "CS5", [0.0, 0.0, 0.0, 1.0]), ("Fill", 1, "CS6", [1.0])])
-    assert report["by_kind"]["process"] == 2  # ICC CMYK K100 и сепарация Black
-    assert report["samples"][0] == "Текст K100 (ICC «ISO Coated v2 (ECI)»), стр. 1"
+    assert report["by_kind"]["black"] == 2  # ICC CMYK K100 и сепарация Black
+    assert report["black_samples"][0] == "Текст K100 (ICC «ISO Coated v2 (ECI)»), стр. 1"
 
 
 def test_non_technical_spot_and_varnish():
@@ -180,15 +190,28 @@ def pdf_file(tmp_path):
 
 
 def test_analyzer_runs_the_profile_in_analyze_mode_and_builds_messages(tmp_path):
-    xml = overprint_report_xml([("Fill", 1, "CS1", [0, 0, 0, 1]), ("Fill", 2, "CS3", [1.0])])
+    xml = overprint_report_xml([("Fill", 1, "CS1", [0, 0, 0, 0.5]), ("Fill", 2, "CS3", [1.0])])
     client, analyzer = analyzer_for(tmp_path, {"xml": xml, "exit_code": 3})
     result = analyzer.check_overprint(pdf_file(tmp_path), "o1")
     assert client.calls == [(OVERPRINT_PROFILE, "analyze")] and len(client.deleted) == 1
     assert result["status"] == "ok" and result["blocking_count"] == 1 and result["technical_count"] == 1
     assert result["message"] == (
-        "Overprint: 1 объект с наложением (стр. 1): Заливка K100 (DeviceCMYK), стр. 1. Уберите overprint в макете."
+        "Overprint: 1 объект с наложением (стр. 1): Заливка K50 (DeviceCMYK), стр. 1. Уберите overprint в макете."
     )
     assert result["technical_message"].startswith("Overprint на технических красках (White): 1 объект, стр. 2.")
+
+
+def test_solid_black_only_is_a_warning_line_on_a_green_order(tmp_path):
+    xml = overprint_report_xml([("Fill", 1, "CS6", [1.0])] * 3)
+    _client, analyzer = analyzer_for(tmp_path, {"xml": xml, "exit_code": 3})
+    prepress = {"overprint": analyzer.check_overprint(pdf_file(tmp_path), "o1")}
+    assert prepress["overprint"]["message"] is None
+    assert prepress["overprint"]["black_message"].startswith("Чёрный overprint: 3 объекта, стр. 1: Заливка «Black» 100%")
+    assert overprint_status_effect(prepress) is None
+    assert [(g["code"], g["severity"], g["count"]) for g in overprint_issue_groups(prepress)] == [
+        ("prepress:overprint:black", "warning", 3)]
+    assert [(e["code"], e["severity"]) for e in _prepress_entries({"prepress": prepress})] == [
+        ("prepress:overprint:black", "warning")]
 
 
 def test_analyzer_failure_is_reported_not_raised(tmp_path):

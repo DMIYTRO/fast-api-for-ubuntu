@@ -10,6 +10,8 @@
 группа) в любой политике проверки: профиль конвертации RGB→CMYK сам ставит overprint на
 чёрное (запуск 5beedd75: 35 из 35 сконвертированных заказов), и заказ не должен краснеть.
 Overprint только на технических красках — справка, статус не меняется.
+Overprint чёрной краской 100 % (решение оператора 2026-12-14: мелкий текст и элементы —
+норма) — предупреждение в карточке, журнале и логе, статус не меняется.
 Сбой проверки — предупреждение: заказ не краснеет из-за сбоя callas, но и не
 считается проверенным.
 """
@@ -117,6 +119,11 @@ def overprint_issue_groups(prepress: object) -> list[dict[str, Any]]:
         if blocking and block.get("message"):
             group("prepress:overprint", STATUS_WARNING, str(block["message"]), blocking,
                   block.get("blocking_pages"), block.get("samples"))
+        black = _count(block.get("black_count"))
+        if black and block.get("black_message"):
+            # предупреждение только для оператора: на статус заказа не влияет
+            group("prepress:overprint:black", STATUS_WARNING, str(block["black_message"]), black,
+                  block.get("black_pages"), block.get("black_samples"))
         if technical and block.get("technical_message"):
             group("prepress:overprint", "info", str(block["technical_message"]), technical,
                   block.get("technical_pages"), block.get("technical_samples"))

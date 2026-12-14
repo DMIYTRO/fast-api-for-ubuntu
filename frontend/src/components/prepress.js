@@ -249,7 +249,8 @@ export const OVERPRINT_CODE = "prepress:overprint";
 export const isOverprintGroup = (group) => String(group?.code || "").startsWith(OVERPRINT_CODE);
 
 // Overprint итогового PDF (order.prepress.overprint). Не только технические краски — предупреждение
-// (заказ жёлтый в любой политике), только технические — справка, сбой проверки — предупреждение.
+// (заказ жёлтый в любой политике), только технические — справка, сбой проверки — предупреждение. Чёрный 100 % — предупреждение
+// без влияния на статус.
 export function overprintNotices(order) {
   const block = order?.prepress?.overprint;
   if (!block || typeof block !== "object") return [];
@@ -259,6 +260,9 @@ export function overprintNotices(order) {
   if (!ok(block)) return [];
   const notices = [];
   if (block.blocking_count > 0 && block.message) notices.push({ key: "overprint", level: "warning", text: block.message });
+  if (block.black_count > 0 && block.black_message) {
+    notices.push({ key: "overprint_black", level: "warning", text: block.black_message });
+  }
   if (block.technical_count > 0 && block.technical_message) {
     notices.push({ key: "overprint_technical", level: "info", text: block.technical_message, pinned: true });
   }
