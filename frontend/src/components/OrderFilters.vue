@@ -19,7 +19,7 @@ const partlySelected = computed(() => selectedVisibleCount.value > 0 && !allSele
       <small v-if="selectedVisibleCount">{{ selectedVisibleCount }} / {{ visibleIds.length }}</small>
     </label>
     <div class="tabs" role="tablist">
-      <button v-for="item in [['all','Все'],['passed','Прошли'],['warning','Предупреждения'],['error','Ошибки'],['waiting_confirmation','Нужно решение']]" :key="item[0]" :class="{ active: modelValue === item[0] }" @click="$emit('update:modelValue', item[0])">{{ item[1] }} <span>{{ count(orders, item[0]) }}</span></button>
+      <button v-for="item in [['passed','Прошли'],['warning','Предупреждения'],['error','Ошибки'],['waiting_confirmation','Нужно решение']]" :key="item[0]" :class="{ active: modelValue === item[0] }" @click="$emit('update:modelValue', item[0])">{{ item[1] }} <span>{{ count(orders, item[0]) }}</span></button>
     </div>
     <label class="search"><span>⌕</span><input :value="search" placeholder="Заказ, клиент или файл" @input="$emit('update:search', $event.target.value)"></label>
   </div>

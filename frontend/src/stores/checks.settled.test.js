@@ -11,7 +11,6 @@ describe("settled-only order list during an active run", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
     localStorage.clear();
-    localStorage.setItem("im-filter", "all");
     vi.restoreAllMocks();
     vi.spyOn(events, "connectRunEvents").mockReturnValue(vi.fn());
     vi.spyOn(api, "runKits").mockResolvedValue({ kits: {} });
@@ -49,6 +48,7 @@ describe("settled-only order list during an active run", () => {
     vi.spyOn(api, "run").mockResolvedValue({ id: "r1", status: "running" });
     const orders = vi.spyOn(api, "orders").mockResolvedValue(page({ pending_count: 2, orders_total: 2 }));
     const store = useChecksStore();
+    store.filter = "all"; // нужны заказы любого статуса
     await store.selectRun("r1");
     useKitsStore().loaded = true;
     vi.useFakeTimers();
@@ -66,5 +66,10 @@ describe("settled-only order list during an active run", () => {
     expect(store.filteredOrders.map((order) => order.order_id)).toEqual(["1"]);
     vi.advanceTimersByTime(ORDER_PAGE_REFRESH_MS);
     expect(orders.mock.calls.length).toBe(3);
+  });
+
+  it.each([[null, "passed"], ["all", "passed"], ["error", "error"]])("opens the tab for a saved filter %s", (saved, expected) => {
+    if (saved) localStorage.setItem("im-filter", saved);
+    expect(useChecksStore().filter).toBe(expected);
   });
 });

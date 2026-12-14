@@ -26,7 +26,6 @@ afterEach(() => {
 it("opens one gallery for single orders: the wheel crosses to the next order and skips orders without previews", async () => {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: DashboardView }, { path: "/history", component: { template: "<div />" } }] });
   await router.push("/");
-  localStorage.setItem("im-filter", "all");
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, blob: async () => new Blob() })));
   vi.stubGlobal("URL", { ...URL, createObjectURL: () => "blob:x", revokeObjectURL: vi.fn() });
   vi.spyOn(orderFetchApi, "status").mockResolvedValue({ state: "idle" });

@@ -24,7 +24,6 @@ afterEach(() => {
 async function mountDashboard() {
   const router = createRouter({ history: createMemoryHistory(), routes: [{ path: "/", component: DashboardView }, { path: "/history", component: { template: "<div />" } }] });
   await router.push("/");
-  localStorage.setItem("im-filter", "all");
   vi.spyOn(orderFetchApi, "status").mockResolvedValue({ state: "idle" });
   vi.spyOn(api, "config").mockResolvedValue({ default_input_path: "/work/Input", return_reasons: [] });
   vi.spyOn(api, "runs").mockResolvedValue([{ id: "run-1", status: "completed" }]);

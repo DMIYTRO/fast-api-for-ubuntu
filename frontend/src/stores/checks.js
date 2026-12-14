@@ -35,6 +35,12 @@ export const matchesStatusFilter = (order, filter) => {
   return status === filter;
 };
 
+// Вкладки «Все» на странице нет: сохранённое раньше «all» (или пустое значение) открывает «Прошли».
+const savedStatusFilter = () => {
+  const saved = localStorage.getItem("im-filter");
+  return saved && saved !== "all" ? saved : "passed";
+};
+
 export const printBlockMessage = (order) => (order?.print_blockers || []).filter((item) => item.kind !== "confirm").map((item) => item.message).join(" ");
 // Свежесть PDF: PitStop завершён для текущей ревизии и хэша файла. Вердикт не важен:
 // он уже отражён в статусе заказа (зелёный / жёлтый / красный).
@@ -107,7 +113,7 @@ export const rejectGroups = (orders) => {
 export const useChecksStore = defineStore("checks", {
   state: () => ({
     runs: [], activeRun: null, fileProgress: createRunFileProgress(), orders: [], config: null, loading: false, error: "",
-    connection: "closed", selected: [], selectedOrderSnapshots: {}, selectionEpoch: 0, filter: localStorage.getItem("im-filter") || "passed",
+    connection: "closed", selected: [], selectedOrderSnapshots: {}, selectionEpoch: 0, filter: savedStatusFilter(),
     search: "", page: 1, pageSize: 10, pageInfo: { total: 0, total_pages: 1, counts: {}, pending: 0, ordersTotal: 0, settledOnly: false },
     runSelectionSequence: 0, runResyncSequence: 0,
     runKits: {}, runKitsLoadedAt: {},
