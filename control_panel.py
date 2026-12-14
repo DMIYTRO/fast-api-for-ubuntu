@@ -1376,6 +1376,7 @@ def create_app(
             heartbeat_task.cancel()
             with suppress(asyncio.CancelledError):
                 await heartbeat_task
+            await asyncio.to_thread(application.state.vizlist.shutdown)
             application.state.order_workflow.shutdown()
             # Таймер получения заказов — раньше самого получения: новый цикл не стартует.
             if application.state.auto_fetch_service is not None:
@@ -1566,6 +1567,16 @@ def create_app(
     ) -> JSONResponse:
         return _json_error(422, "validation_error", "Проверьте заполненные поля.")
 
+    from server.vizlist_routes import create_vizlist_router
+    from services.vizlist.coordinator import VizList
+
+    application.state.vizlist = VizList(
+        settings, database.session_factory,
+        lambda: _shared_callas_client(settings) if settings.callas_url else None,
+        build_order_info_fetcher(settings.sborka_api_dir, timeout=settings.sborka_timeout_seconds)
+        if settings.sborka_enabled else None,
+    )
+    application.include_router(create_vizlist_router(application.state.vizlist, protected))
     application.include_router(create_auth_router(settings, auth_service))
     application.include_router(
         create_file_explorer_router(

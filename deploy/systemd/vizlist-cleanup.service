@@ -1,0 +1,12 @@
+[Unit]
+Description=Remove Vizlist archived originals 14 days after successful publication
+Wants=network-online.target
+After=network-online.target remote-fs.target
+RequiresMountsFor=/mnt/work20/WORK
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/v2-web-platform-FastApi
+EnvironmentFile=-/etc/image-magic/vizlist-cleanup.env
+ExecStart=/home/ubuntu/v2-web-platform-FastApi/.venv/bin/python /home/ubuntu/v2-web-platform-FastApi/scripts/cleanup_vizlist_archive.py

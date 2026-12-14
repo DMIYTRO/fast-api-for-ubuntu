@@ -11,6 +11,7 @@ const router = createRouter({
     { path: "/login", name: "login", component: LoginView, meta: { guest: true } },
     { path: "/", name: "dashboard", component: DashboardView },
     { path: "/files", name: "files", component: FilesView },
+    { path: "/vizlist", name: "vizlist", component: () => import("../views/VizListView.vue") },
     { path: "/history", name: "history", component: HistoryView },
     { path: "/:pathMatch(.*)*", redirect: "/" },
   ],

@@ -371,3 +371,13 @@ class ReviewPdfUpload(Base):
     lease_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     uploaded_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class VizListRecord(Base):
+    """Settings and durable per-transfer recovery journal."""
+    __tablename__ = "vizlist_records"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    status: Mapped[str] = mapped_column(String(20), index=True)
+    updated: Mapped[float] = mapped_column(Float)
+    payload: Mapped[str] = mapped_column(Text)

@@ -322,6 +322,8 @@ def generate_preview(
     full_preview_path: str | None = None,
     preview_format: str | None = None,
     jpeg_quality: int | None = None,
+    *,
+    scratch_dir: Path | None = None,
 ) -> str:
     """Render a preview with either regular frames or confirmed fold guides.
 
@@ -356,7 +358,8 @@ def generate_preview(
         # «_preview-0 … -19» вместо одного превью (заказ 26321058, 03.12): берём
         # только первый кадр — сведённое изображение.
         input_path = f"{input_path}[0]"
-    work_root = preview_work_dir(Path(output_preview_path))
+    # Vizlist works on isolated local copies outside the main input share.
+    work_root = scratch_dir if scratch_dir is not None else preview_work_dir(Path(output_preview_path))
     with tempfile.TemporaryDirectory(prefix="magick-preview_", dir=work_root) as temp_scratch:
         env = _magick_env(Path(temp_scratch))
         source, src_w, src_h, src_dpi = input_path, w_px, h_px, dpi
