@@ -68,15 +68,13 @@ class ReviewUploadPrintTests(CallasFixApiTests):
             self.assertTrue(print_path_has_review_hold(session, Path(upload.source_path)))
             self.assertEqual(session.get(OrderAction, upload.order_action_id).status, "prepared")
 
-    def test_applied_automatic_color_conversion_queues_pdf_without_operator_fix(self):
+    def test_automatic_color_conversion_without_operator_fix_skips_upload(self):
         self.adapter_class = AutomaticCmykAdapter
         run_id = self.make_run()
         result = self.prepare_print(run_id)
         self.assertEqual(result["status"], "prepared", result)
         with self.workflow.session_factory() as session:
-            upload, = session.scalars(select(ReviewPdfUpload)).all()
-            self.assertEqual(upload.remote_name, "sample.pdf")
-            self.assertEqual(json.loads(upload.change_codes_json), [101])
+            self.assertIsNone(session.scalar(select(ReviewPdfUpload)))
 
     def test_failed_print_leaves_no_claimable_upload_and_releases_hold(self):
         run_id = self.make_run()
@@ -93,3 +91,38 @@ class ReviewUploadPrintTests(CallasFixApiTests):
         with self.workflow.session_factory() as session:
             self.assertIsNone(claim_review_upload(session, capture=True))
             self.assertFalse(print_path_has_review_hold(session, self.root / "PDF" / "Print" / "sample.pdf"))
+
+    def test_rejected_fix_with_automatic_conversion_skips_upload(self):
+        self.adapter_class = AutomaticCmykAdapter
+        run_id = self.make_run()
+        started = self.client.post(self.url(run_id), json={"plan": "size_correction"})
+        self.assertEqual(started.status_code, 202, started.text)
+        rejected = self.client.post(self.url(run_id, "/decision"), json={"decision": "reject"})
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        self.assertEqual(self.prepare_print(run_id)["status"], "prepared")
+        with self.workflow.session_factory() as session:
+            self.assertIsNone(session.scalar(select(ReviewPdfUpload)))
+
+
+def test_manual_source_fix_excludes_auto_bleed_and_replaced_pdf():
+    from services.review_upload_policy import has_manual_fix
+
+    fix = {"status": "accepted", "auto": True}
+    order = {"files": [{"callas_source_fix": fix}]}
+    assert not has_manual_fix(order)
+    fix.pop("auto")
+    assert has_manual_fix(order)
+    order["current_pdf_manual_fix"] = False
+    assert not has_manual_fix(order)
+
+
+def test_size_fix_requires_confirmation_and_applied_action():
+    from services.review_upload_policy import has_manual_fix
+
+    file = {"processing_actions": [{"kind": "size_correction"}]}
+    order = {"files": [file]}
+    assert not has_manual_fix(order)
+    file["resample_confirmed"] = True
+    assert has_manual_fix(order)
+    file["processing_actions"] = []
+    assert not has_manual_fix(order)

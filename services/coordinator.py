@@ -937,6 +937,7 @@ class RunCoordinator:
         invalidate_pitstop_baseline: bool = False,
         created_by_action: str | None = None,
         pdf_change_codes: list[int] | None = None,
+        pdf_manual_fix: bool | None = None,
         pdf_review_issue_codes: list[str] | None = None,
         clear_side_alignment: bool = False,
     ) -> dict[str, Any]:
@@ -986,6 +987,8 @@ class RunCoordinator:
             updated["revision_check"] = {"errors": errors or [], "warnings": warnings or []}
             if color_conversion is not None:
                 updated["color_conversion"] = color_conversion
+            if pdf_manual_fix is not None:
+                updated["current_pdf_manual_fix"] = pdf_manual_fix
             if pdf_change_codes is not None:
                 updated["current_pdf_change_codes"] = pdf_change_codes
             if pdf_review_issue_codes is not None:

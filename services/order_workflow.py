@@ -54,7 +54,7 @@ from .pdf_routing import completed_status, pdf_root_for, route_pdf
 from .print_change_codes import (
     ChangeCode, callas_state_codes, color_codes, pdf_change_codes, printed_change_codes,
 )
-from .review_upload_policy import review_change_codes, review_issue_codes
+from .review_upload_policy import has_manual_fix, review_change_codes, review_issue_codes
 from .review_upload_queue import enqueue_review_upload, print_path_has_review_hold
 from .print_summary import kit_incomplete_message, pdf_in_print, print_summary
 from .pdf_revision_validation import readable_pdf, validate_pdf_revision
@@ -406,6 +406,7 @@ class OrderWorkflowService:
                     preview_paths=previews,
                     color_conversion=conversion,
                     pdf_change_codes=sorted(revision_codes),
+                    pdf_manual_fix=callas_fix or (prebuilt is not None and has_manual_fix(order)),
                     pdf_review_issue_codes=(
                         sorted(set(order.get("current_pdf_review_issue_codes") or ())
                                | set(review_issue_codes(order, applied_change_codes or set())))
@@ -1896,12 +1897,20 @@ class OrderWorkflowService:
                         if action == "print":
                             change_codes = printed_change_codes(transition_order)
                             published_sha = ((fix_state or {}).get("published") or {}).get("sha256")
-                            if published_sha and published_sha == transition_order.get("current_pdf_sha256"):
+                            published_matches = bool(published_sha) and published_sha == transition_order.get("current_pdf_sha256")
+                            if published_matches:
                                 change_codes = sorted(set(change_codes) | callas_state_codes(fix_state))
                             if self.review_upload_enabled:
+                                # Older revisions have no manual flag. A published, accepted
+                                # fix is also evidence when its digest matches the print PDF.
+                                manual = has_manual_fix(transition_order) or (
+                                    published_matches and (fix_state or {}).get("status") == "accepted"
+                                )
+
                                 def reserve_review_pdf(target: Path) -> None:
                                     self._reserve_review_pdf(
-                                        session, action_record, target, transition_order, change_codes
+                                        session, action_record, target, transition_order,
+                                        change_codes if manual else [],
                                     )
 
                                 review_options["before_pdf_move"] = reserve_review_pdf

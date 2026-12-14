@@ -25,6 +25,22 @@ ISSUES_BY_CHANGE = {
 }
 
 
+def has_manual_fix(order: dict[str, Any]) -> bool:
+    """A replacement revision supersedes any decisions about the original files."""
+    if "current_pdf_manual_fix" in order:
+        return order["current_pdf_manual_fix"] is True
+    for file in order.get("files") or ():
+        fix = file.get("callas_source_fix") or {}
+        if fix.get("status") == "accepted" and not fix.get("auto"):
+            return True
+        if file.get("resample_confirmed") is True and any(
+            action.get("kind") == "size_correction"
+            for action in file.get("processing_actions") or ()
+        ):
+            return True
+    return False
+
+
 def review_change_codes(codes: list[int]) -> list[int]:
     return sorted(set(codes).intersection(REVIEW_CODES))
 
