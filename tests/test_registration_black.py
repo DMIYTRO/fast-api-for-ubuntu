@@ -149,3 +149,27 @@ def test_smb_timestamp_refresh_vs_content_change(tmp_path, monkeypatch, changed)
     assert action["status"] == ("failed" if changed else "applied")
     if changed:
         assert path.read_bytes() == original + b"\n% newer revision"
+
+
+def test_registration_alias_only_on_probe(tmp_path, monkeypatch):
+    from services.order_journal import build_order_journal
+
+    path = tmp_path / "combined.pdf"
+    artwork(path, ink="Registration")
+
+    def profile(self, source, target, label):
+        with pdf.open(source) as probe:
+            assert probe.pages[0].Resources.ColorSpace.Ink[1] == pdf.Name.All
+        return reference(self, source, target, label)
+
+    monkeypatch.setattr(reg.CallasRgbToCmykConverter, "__call__", profile)
+    actions = reg.correct_registration(path, object(), "test")
+    assert actions[0]["status"] == "applied"
+    assert actions[0]["source_color"] == "/Separation /Registration"
+    with pdf.open(path) as doc:
+        assert doc.pages[0].Resources.ColorSpace.Ink[1] == pdf.Name.Registration
+        content = doc.pages[0].Contents.read_bytes()
+        assert b"0 0 0 1 K" in content and b"/Ink cs" in content
+    journal = build_order_journal({"files": [{"processing_actions": actions}]})
+    assert len(journal["entries"]) == 2
+    assert all("Registration" in entry["title"] for entry in journal["entries"])

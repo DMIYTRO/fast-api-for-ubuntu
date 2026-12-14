@@ -26,6 +26,12 @@ class Mark:
     lines: tuple[tuple[float, ...], ...]
 
 
+def _registration_space(space: Any) -> bool:
+    return (isinstance(space, pdf.Array) and len(space) == 4
+            and space[0] == pdf.Name.Separation
+            and space[1] in (pdf.Name.All, pdf.Name.Registration))
+
+
 def _mark(page: pdf.Page, commands: list, start: int, black: bool) -> Mark | None:
     # Only accept isolated QITE marks. No text, fills, forms or local transforms.
     block = []
@@ -52,8 +58,7 @@ def _mark(page: pdf.Page, commands: list, start: int, black: bool) -> Mark | Non
         if black:
             if space != pdf.Name.DeviceCMYK or list(block[2][1]) != [0, 0, 0, 1]:
                 return None
-        elif not (isinstance(space, pdf.Array) and space[0] == pdf.Name.Separation
-                  and space[1] == pdf.Name.All and list(block[2][1]) == [1]
+        elif not (_registration_space(space) and list(block[2][1]) == [1]
                   and block[2][2] == block[1][2] + 1):
             return None
         offset = 3
@@ -103,20 +108,28 @@ def correct_registration(path: Path, client: Any, label: str) -> list[dict]:
     try:
         with TemporaryDirectory(prefix="reg-black-") as tmp, pdf.open(path) as doc:
             plans = {}
+            aliases = set()
             for number, page in enumerate(doc.pages, 1):
                 colors = page.Resources.get("/ColorSpace", {})
-                if not any(isinstance(s, pdf.Array) and len(s) >= 2 and
-                           s[0] == pdf.Name.Separation and s[1] == pdf.Name.All
-                           for s in colors.values()):
+                if not any(_registration_space(s) for s in colors.values()):
                     continue
                 commands = list(pdf.parse_content_stream(page))
                 marks = _marks(page, commands)
                 if marks:
                     plans[number] = (commands, marks)
+                    inks = set()
+                    for mark in marks.values():
+                        resource = commands[mark.color_index].operands[0]
+                        ink = str(colors[resource][1])[1:]
+                        inks.add(ink)
+                        if ink == "Registration":
+                            aliases.add((number, str(resource)))
+                    ink_label = ", ".join(sorted(inks))
                     records.append(dict(kind="registration_stroke_to_k", page=number,
                                         count=sum(len(m.lines) for m in marks.values()),
                                         widths_mm=sorted({m.width_mm for m in marks.values()}),
-                                        profile=PROFILE, source_color="/Separation /All",
+                                        profile=PROFILE, source_color="/Separation /" + " /".join(sorted(inks)),
+                                        ink_label=ink_label,
                                         target_cmyk=[0, 0, 0, 100], status="failed"))
             if not plans:
                 return []
@@ -125,6 +138,15 @@ def correct_registration(path: Path, client: Any, label: str) -> list[dict]:
             snapshot = Path(tmp) / "combined.pdf"
             shutil.copyfile(path, snapshot)
             before = _sha(snapshot)
+            if aliases:
+                # The stock profile understands /All. Normalize names only in its
+                # disposable input, never in the shared resources of the output.
+                normalized = Path(tmp) / "normalized.pdf"
+                with pdf.open(snapshot) as probe:
+                    for number, key in aliases:
+                        probe.pages[number - 1].Resources.ColorSpace[key][1] = pdf.Name.All
+                    probe.save(normalized)
+                snapshot = normalized
             reference = Path(tmp) / "reference.pdf"
             result = Path(tmp) / "verified.pdf"
             summary = CallasRgbToCmykConverter(client, PROFILE)(snapshot, reference, label)
@@ -161,5 +183,5 @@ def correct_registration(path: Path, client: Any, label: str) -> list[dict]:
             for record in records:
                 record.update(status="applied", before_sha256=before, after_sha256=after)
     except Exception:
-        logger.exception("Не удалось проверить или исправить метки All, заказ %s", label)
+        logger.exception("Не удалось проверить или исправить регистрационные метки, заказ %s", label)
     return records

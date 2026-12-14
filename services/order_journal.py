@@ -604,9 +604,10 @@ def _action_entry(file: str | None, action: Mapping[str, Any], source: str, at: 
         widths = ", ".join(f"{w:.3f}".rstrip("0").rstrip(".").replace(".", ",")
                            for w in action.get("widths_mm", []))
         page = action.get("page")
+        ink = action.get("ink_label") or "All"
         return _entry(
             KIND_AUTO if applied else KIND_ISSUE, f"registration:stroke:{page}", "callas",
-            "Метки All перекрашены в 100K" if applied else "Не удалось перекрасить метки All",
+            f"Метки {ink} перекрашены в 100K" if applied else f"Не удалось перекрасить метки {ink}",
             detail=f"Линий: {action.get('count')}, толщина {widths} мм",
             file=file, pages=[page], count=action.get("count"), at=at,
             outcome="applied" if applied else "failed", data=dict(action),
@@ -1194,7 +1195,7 @@ def build_order_journal(
         elif entry["code"].startswith("registration:stroke:"):
             issues.append({
                 **entry, "kind": KIND_ISSUE, "code": "found:" + entry["code"],
-                "title": "Обнаружены метки в регистрационном цвете All",
+                "title": f"Обнаружены регистрационные метки {entry['data'].get('ink_label') or 'All'}",
                 "outcome": "resolved", "data": {**entry["data"], "resolved": True},
             })
     auto = [entry for entry in auto if entry["kind"] != KIND_ISSUE]
