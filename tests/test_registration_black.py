@@ -7,15 +7,16 @@ from services.callas import registration_black as reg
 from services.order_journal import _file_auto_entries
 
 
-def artwork(path, width=0.4, ink="All", paint="S", tag="QITE_regmark", transform=""):
+def artwork(path, width=0.4, ink="All", paint="S", tag="QITE_regmark", transform="", quite=False):
     with pdf.new() as doc:
         page = doc.add_blank_page()
         page.Resources.ColorSpace = pdf.Dictionary(
             Ink=pdf.Array([pdf.Name.Separation, pdf.Name("/" + ink), pdf.Name.DeviceCMYK,
                            pdf.Dictionary(FunctionType=2, Domain=[0, 1], C0=[0]*4, C1=[1]*4, N=1)])
         )
+        color = "/QITE_regink BMC /Ink CS 1 SCN EMC" if quite else "/Ink CS 1 SCN"
         page.Contents = doc.make_stream((
-            f"/{tag} BMC q {transform} {width*72/25.4:.8f} w /Ink CS 1 SCN "
+            f"/{tag} BMC q {'n ' if quite else ''}{transform} {width*72/25.4:.8f} w {color} "
             f"0 1 m 10 1 l {paint} Q EMC\n"
             "q /Ink cs 1 scn 0 0 40 40 re f Q"
         ).encode())
@@ -45,6 +46,18 @@ def test_transfer_only_stroke(tmp_path, monkeypatch, width):
     assert reg.correct_registration(path, object(), "test") == []
     entry, = _file_auto_entries({"files": [{"processing_actions": actions}]}, None)
     assert entry["outcome"] == "applied" and entry["count"] == 1
+
+
+def test_quite_imposing_marks(tmp_path, monkeypatch):
+    # Order 26384707: Quite Imposing writes `q n w /QITE_regink BMC /All CS 1 SCN EMC`.
+    path = tmp_path / "combined.pdf"
+    artwork(path, 0.1058, quite=True)
+    monkeypatch.setattr(reg.CallasRgbToCmykConverter, "__call__", reference)
+    action, = reg.correct_registration(path, object(), "test")
+    assert action["status"] == "applied"
+    with pdf.open(path) as doc:
+        content = doc.pages[0].Contents.read_bytes()
+        assert b"/QITE_regink BMC\n0 0 0 1 K\nEMC" in content and b"/Ink CS" not in content
 
 
 @pytest.mark.parametrize("options", [

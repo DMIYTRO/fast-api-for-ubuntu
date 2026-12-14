@@ -42,6 +42,9 @@ def _mark(page: pdf.Page, commands: list, start: int, black: bool) -> Mark | Non
             break
         if name in ("BMC", "EMC") or (black and name == "gs"):
             continue
+        if name == "n" and not block:
+            # Quite Imposing opens each mark with a no-op `n` (no current path).
+            continue
         if name not in ("w", "CS", "SCN", "K", "m", "l", "S"):
             return None
         block.append((name, args, index))
