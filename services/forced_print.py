@@ -283,7 +283,25 @@ def forced_build_message(order: Mapping[str, Any], assessment: LowDpiAssessment)
                 f" Низкое разрешение: от {_dpi(assessment.min_dpi)} DPI при норме "
                 f"{_dpi(assessment.required_dpi)}."
             )
-        message += " Будет собран итоговый PDF как есть, без масштабирования, и отправлен в печать под вашу ответственность."
+        crops = []
+        for file in order.get("files") or []:
+            if file.get("resample_decision") == "crop_on_print":
+                width, height = file["resample_target_mm"]
+                dx, dy = file["resample_crop_mm"]
+                edges = []
+                if dx > 0:
+                    edges.append(f"по {dx / 2:g} мм слева и справа")
+                if dy > 0:
+                    edges.append(f"по {dy / 2:g} мм сверху и снизу")
+                name = file["name"] if len(order["files"]) > 1 else f"макет заказа №{order['order_id']}"
+                crops.append(f"{name} до {width:g}×{height:g} мм ({', '.join(edges)})")
+        if crops:
+            message += (
+                " Обрезка по центру без масштабирования. Содержимое за краями будет удалено. "
+                "Вы согласны обрезать " + ", ".join(crops) + " и отправить заказ в печать?"
+            )
+        else:
+            message += " Будет собран итоговый PDF как есть, без масштабирования, и отправлен в печать под вашу ответственность."
     else:
         message = (
             f"Заказ с ошибками (низкое разрешение: от {_dpi(assessment.min_dpi)} DPI при норме "

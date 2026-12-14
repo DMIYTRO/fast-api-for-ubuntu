@@ -170,6 +170,30 @@ class ForcedPrintWorkflowTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return {item["order_id"]: item for item in response.json()["items"]}
 
+    def test_oversized_tiff_keeps_original_until_print_confirmation(self):
+        from PIL import Image
+
+        path = self.root / "11_NP_Bezlam_300_craft275_(50x30)_4-0_L80_T80_(23542-26361904)-face.tif"
+        Image.new("CMYK", (508, 827)).save(path, dpi=(300, 300))
+        run_id = self.make_run(correction_policy="auto")
+        order = self.orders(run_id)["26361904"]
+        self.assertEqual((order["status"], order["pdf_kind"], order["print_mode"]),
+                         ("error", "diagnostic", "forced"))
+        self.assertIn("Вы согласны обрезать", order["print_blockers"][0]["message"])
+        self.assertIn("по 8 мм сверху и снизу", order["print_blockers"][0]["message"])
+        self.assertTrue(Path(order["files"][0]["preview_path"]).is_file())
+        with pymupdf.open(order["pdf_path"]) as doc:
+            self.assertAlmostEqual(doc[0].rect.height / MM, 70, delta=0.1)
+        refused = self.print_orders(run_id, "26361904", confirm=False)["26361904"]
+        self.assertEqual(refused["code"], "forced_print_confirmation")
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(self.merger.calls), 1)
+        result = self.print_orders(run_id, "26361904")["26361904"]
+        self.assertEqual(result["status"], "prepared", result)
+        with pymupdf.open(self.orders(run_id)["26361904"]["pdf_path"]) as doc:
+            self.assertAlmostEqual(doc[0].rect.width / MM, 34, delta=0.1)
+            self.assertAlmostEqual(doc[0].rect.height / MM, 54, delta=0.1)
+
     def test_low_dpi_order_is_built_checked_by_pitstop_and_printed(self):
         # Красным заказ делает PitStop диагностического PDF; overprint — лишь предупреждение.
         self.pitstop.fail_diagnostic = True

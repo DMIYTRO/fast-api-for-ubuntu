@@ -119,6 +119,7 @@ def completed_order_status(order: OrderCheck, artifacts: OrderArtifacts) -> str:
             bool(artifacts.errors)
             or (not order.passed and artifacts.pdf_kind != "diagnostic")
             or has_page_rule_violation(order)
+            or any(item.resample_decision == "crop_on_print" for item in order.files)
             or any(item.pdf_size_mismatch for item in order.files)
             # Размер далеко за пределами коррекции (26362200: 424×598 вместо 438×634 мм).
             or any(item.size_beyond_correction for item in order.files)
@@ -266,6 +267,7 @@ class BatchProcessorAdapter:
                 order = next(inspected)
             except StopIteration:
                 break
+            self._defer_crops(order)
             self._note_inspection(order, started)
             if self._order_info_future is None:
                 # Processor did not report the order ids up front.
@@ -273,6 +275,23 @@ class BatchProcessorAdapter:
             self._assign_check_policy(order)
             self._apply_postpress(order, wait=False)
             yield order
+
+    def _defer_crops(self, order: OrderCheck) -> None:
+        """Показать исходник целиком до подтверждения печати (26361904)."""
+        if self.options.correction_policy == "reject":
+            return
+        for item in self.pending_files(order):
+            if not (item.canvas_correction and item.resample_target_mm and max(item.resample_crop_mm) > 0):
+                continue
+            width, height = item.resample_target_mm
+            item.resample_decision = "crop_on_print"
+            item.warnings = [
+                msg for msg in item.warnings if not msg.startswith("требуется подтверждение коррекции ")
+            ]
+            item.errors.append(
+                f"размер {item.actual_width_mm:g}×{item.actual_height_mm:g} мм вместо "
+                f"{width:g}×{height:g} мм. Превью без обрезки."
+            )
 
     def _note_inspection(self, order: OrderCheck, started: float) -> None:
         """Запомнить время осмотра заказа: оно войдёт в его строку order.stage_timing."""
@@ -703,9 +722,27 @@ class BatchProcessorAdapter:
         if changed:
             self.processor.revalidate_order(order)
         self._drop_stale_source_fixes(order)
+        self._defer_crops(order)
+        saved = {Path(file["path"]): file for file in files}
+        crops = []
+        for item in order.files:
+            previous = saved.get(item.path, {})
+            if item.resample_decision != "crop_on_print" and previous.get("resample_decision") != "crop_on_print":
+                continue
+            if (
+                previous.get("resample_decision") != item.resample_decision
+                or previous.get("resample_target_mm") != list(item.resample_target_mm or ())
+                or previous.get("actual_width_mm") != item.actual_width_mm
+                or previous.get("actual_height_mm") != item.actual_height_mm
+            ):
+                raise ForcedPrintBuildError("Размер макета или обрезки изменился. Повторите проверку.")
+            crops.append(item)
         assessment = assess_order_check(order)
         if not assessment.eligible:
             raise ForcedPrintBuildError(blocking_message(assessment))
+        for item in crops:
+            item.resample_decision = "ask_confirmation"
+            self.processor.confirm_resample(item, True)
         try:
             pdf_path = self.processor.create_forced_print_pdf(order, Path(output_dir))
         except ForcedPrintBuildError:
