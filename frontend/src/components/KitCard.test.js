@@ -336,24 +336,21 @@ describe("KitCard", () => {
     expect(css).toMatch(/\.kit-thumb img\{[^}]*width:var\(--kit-thumb\);height:var\(--kit-thumb\);[^}]*object-fit:contain/);
   });
 
-  it("assigns the kit comment to all members and clears it", async () => {
+  it("assigns the kit comment only to the main order and clears it", async () => {
     const { checks } = await mount();
     button("Комментарий для комплекта").click();
     await settle();
     expect(host.textContent).toContain("Sborka получит один комментарий");
-    expect(host.querySelector(".kit-comment-count").textContent).toBe("назначено 0 из 3");
     host.querySelector(".kit-comment-reasons input").click();
     await nextTick();
     expect(host.querySelector(".kit-comment-preview").textContent).toBe("Низкое разрешение изображений.");
-    button("Назначить всем").click();
+    button("Сохранить для комплекта").click();
     await settle();
-    for (const item of MEMBERS) expect(checks.returnCommentFor(item)).toBe("Низкое разрешение изображений.");
-    expect(host.querySelector(".kit-comment-count").textContent).toBe("назначено 3 из 3");
+    for (const item of MEMBERS) expect(checks.returnCommentFor(item)).toBe(item.order_id === MAIN ? "Низкое разрешение изображений." : "");
 
-    button("Снять со всех").click();
+    button("Снять комментарий").click();
     await settle();
     for (const item of MEMBERS) expect(checks.returnCommentFor(item)).toBe("");
-    expect(host.querySelector(".kit-comment-count").textContent).toBe("назначено 0 из 3");
   });
 
   it("ticking the main order selects the whole kit, not only the shown page; other rows tick alone", async () => {

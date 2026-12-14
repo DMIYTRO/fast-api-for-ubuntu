@@ -164,13 +164,19 @@ def order_check_to_dto(
     current_pdf_sha256: str | None = None,
     ink_coverage: dict[str, object] | None = None,
 ) -> dict[str, Any]:
+    crop_errors = [
+        f"{item.path.name}: размер исходного PDF не совпадает с ожидаемым. "
+        f"{item.size_fix['detail']}. Проверьте обрезку на превью перед печатью."
+        for item in value.files
+        if item.pdf_size_mismatch and item.size_fix and item.size_fix.get("auto")
+    ]
     pending = sum(
         item.resample_decision == "ask_confirmation" for item in value.files
     )
     if status is None:
         if pending:
             status = "waiting_confirmation"
-        elif not value.passed or value.side_alignment:
+        elif not value.passed or value.side_alignment or crop_errors:
             status = "error"
         elif value.warnings or any(item.warnings for item in value.files):
             status = "warning"
@@ -188,7 +194,7 @@ def order_check_to_dto(
         "pitstop_status": pitstop_status or "not_checked",
         "workflow_status": workflow_status,
         "pending_confirmations": pending,
-        "errors": list(value.errors),
+        "errors": [*value.errors, *crop_errors],
         "warnings": list(value.warnings),
         "files": [
             file_check_to_dto(item, preview_paths=preview_paths)

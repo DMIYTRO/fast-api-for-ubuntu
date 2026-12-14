@@ -217,18 +217,17 @@ describe("OrderCard expected size", () => {
   });
   const order = (files) => ({ order_id: "1", customer_id: "3773", status: "passed", errors: [], files });
 
-  // Колонка «Норма» скрыта (SHOW_NORM = false в OrderCard.vue) — вернуть it, когда её включат.
-  it.skip("shows the backend reference size (SRA3 already includes bleed)", async () => {
+  it("shows the backend reference size (SRA3 already includes bleed)", async () => {
     const host = mount(order([file({ expected_mm: [314, 434] })]));
     await nextTick();
-    expect(host.textContent).toContain("314.0 × 434.0 мм");
-    expect(host.textContent).not.toContain("438.0 × 318.0 мм");
+    expect(host.textContent).toContain("314 × 434");
+    expect(host.textContent).not.toContain("438 × 318");
   });
 
-  it.skip("falls back to format + 4 mm for old runs without expected_mm", async () => {
+  it("falls back to format + 4 mm for old runs without expected_mm", async () => {
     const host = mount(order([file({})]));
     await nextTick();
-    expect(host.textContent).toContain("438.0 × 318.0 мм");
+    expect(host.textContent).toContain("438 × 318");
   });
 });
 
@@ -774,4 +773,64 @@ describe("OrderCard source type icons", () => {
     expect([...icons].map((icon) => icon.querySelector("text").textContent)).toEqual(["TIF", "CDR"]);
     expect(icons[0].getAttribute("title")).toBe("Исходник TIFF: 5-face.tif, 5-back.tif");
   });
+});
+
+describe("Параметры проверки по сторонам", () => {
+  const face = {
+    side: "face", expected_mm: [424, 301], actual_width_mm: 310.1, actual_height_mm: 440,
+    dpi: 300, colorspace: "CMYK", actual_format: "TIFF",
+  };
+  const table = files => mount({ order_id: "1", status: "error", files }).querySelector(".specs-table");
+  const cells = row => Array.from(row.cells, el => el.textContent.trim());
+
+  it("сопоставляет размер, разрешение и цвет каждой стороны с нормой", async () => {
+    const result = table([face, { ...face, side: "back", actual_width_mm: 301.9,
+      actual_height_mm: 424, dpi_x: 300, dpi_y: 200, colorspace: "RGB" }]);
+    expect(cells(result.rows[0])).toEqual(["Параметр", "Ожидается", "Face", "Расхождение", "Back", "Расхождение"]);
+    expect(cells(result.rows[1]).slice(1)).toEqual(["301 × 424", "310.1 × 440", "+9.1 × +16 мм", "301.9 × 424", "✓"]);
+    expect(cells(result.rows[2]).slice(2)).toEqual(["300 × 300", "✓", "300 × 200", "−50 DPI"]);
+    expect(cells(result.rows[3]).slice(-2)).toEqual(["RGB", "→ CMYK"]);
+    const toggle = result.closest(".inspection-column").querySelector("label input");
+    toggle.click();
+    await nextTick();
+    expect(result.tBodies[0].rows).toHaveLength(3);
+    toggle.click();
+    await nextTick();
+    expect(result.tBodies[0].rows).toHaveLength(5);
+  });
+
+  it("скрывает Back и не сравнивает условные размеры без DPI", () => {
+    const result = table([{ ...face, resolution_specified: false, assumed_size_mm: [100, 150], assumed_dpi: 200 }]);
+    expect(result.rows[0].cells).toHaveLength(4);
+    expect(cells(result.rows[1]).slice(-2)).toEqual(["≈100 × 150 мм (при 200 DPI)", "—"]);
+    expect(cells(result.rows[2]).at(-1)).toBe("Нет DPI");
+  });
+
+  it("не выдаёт отсутствующие данные или вектор за соответствие норме", () => {
+    const result = table([{ side: "face", pdf_content_type: "vector" }]);
+    expect(result.querySelectorAll(".match, .mismatch")).toHaveLength(0);
+  });
+});
+
+it("сравнивает обе стороны независимо при разных ориентациях и двух отклонениях", () => {
+  const file = { expected_mm: [100, 200], actual_width_mm: 98, actual_height_mm: 200, actual_format: "PNG" };
+  const host = mount({ order_id: "1", status: "error", files: [
+    { ...file, side: "face" },
+    { ...file, side: "back", actual_width_mm: 205, actual_height_mm: 100 },
+  ] });
+  const rows = host.querySelector(".specs-table").rows;
+  expect(rows[1].cells[1].textContent).toContain("Back 200 × 100");
+  expect(rows[1].cells[3].textContent).toContain("-2 × 0 мм");
+  expect(rows[1].cells[5].textContent).toContain("+5 × 0 мм");
+  expect(rows[4].querySelectorAll(".match")).toHaveLength(2);
+});
+
+it("показывает общую причину возврата только на головной карточке комплекта", async () => {
+  const kit = { main_id: "26383176", size: 10 };
+  const reason = { text: "Розмір SRA3", preselect: true };
+  const main = mount({ order_id: kit.main_id, status: "error", files: [], kit: { ...kit, position: 1 }, kit_return_suggestions: [reason] });
+  const member = mount({ order_id: "26383177", status: "error", files: [], kit: { ...kit, position: 2 }, return_suggestions: [reason] });
+  await nextTick();
+  expect(main.querySelector(".return-summary").textContent).toContain(reason.text);
+  expect(member.querySelector(".return-trigger")).toBeNull();
 });

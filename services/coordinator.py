@@ -2315,7 +2315,9 @@ def _inspection_status(order: OrderCheck) -> str:
         return OrderStatus.CANCELLED.value
     if any(item.resample_decision == "ask_confirmation" for item in order.files):
         return "waiting_confirmation"
-    if not order.passed or getattr(order, "side_alignment", None):
+    if not order.passed or getattr(order, "side_alignment", None) or any(
+        item.pdf_size_mismatch for item in order.files
+    ):
         return "error"
     if order.warnings or any(item.warnings for item in order.files):
         return "warning"

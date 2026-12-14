@@ -44,7 +44,6 @@ export const useKitsStore = defineStore("kits", {
     views: {},
     pages: {},
     members: {},
-    kitComments: {},
     // Последнее действие карточки комплекта: { action, ids: [orderIdentity], orderIds: {identity: № заказа} }.
     kitActions: {},
   }),
@@ -81,7 +80,7 @@ export const useKitsStore = defineStore("kits", {
       pageSequences.clear();
       this.runId = runId;
       this.summaries = []; this.groupedIds = []; this.loaded = false; this.error = "";
-      this.views = {}; this.pages = {}; this.members = {}; this.kitComments = {}; this.kitActions = {};
+      this.views = {}; this.pages = {}; this.members = {}; this.kitActions = {};
     },
     /** Вызывается после загрузки списка заказов: новый запуск — сброс и загрузка сводок. */
     ensureRun(runId) {
@@ -374,50 +373,38 @@ export const useKitsStore = defineStore("kits", {
     dismissActionOutcome(mainId) {
       delete this.kitActions[String(mainId)];
     },
-    commentOf(mainId) {
-      return this.kitComments[String(mainId)] || { comment: "", reasons: [], custom: "" };
+    // Головной заказ может быть на другой странице или отсутствовать в неполном комплекте.
+    returnHead(mainId, candidates = []) {
+      const main = String(mainId);
+      const summary = this.summaryOf(main);
+      const members = this.members[main] || [];
+      const headId = summary?.return_head_id;
+      const all = [...candidates, ...members];
+      const head = headId
+        ? all.find(item => idOf(item) === String(headId)) || { aggregate_id: headId, order_id: String(headId).split(":").pop() }
+        : all.find(item => String(item.order_id) === main)
+          || [...all].sort((a, b) => (a.position ?? a.kit?.position ?? Infinity) - (b.position ?? b.kit?.position ?? Infinity))[0];
+      if (!head) return null;
+      return {
+        ...head,
+        kit: head.kit || { main_id: main, position: head.position, size: summary?.size },
+        kit_return_suggestions: summary?.return_suggestions ?? head.kit_return_suggestions ?? head.return_suggestions ?? [],
+      };
     },
-    /** Сколько заказов комплекта имеют назначенный комментарий комплекта. */
-    assignedCount(mainId) {
-      const checks = useChecksStore();
-      const comment = this.kitComments[String(mainId)]?.comment;
-      if (!comment) return 0;
-      return (this.members[String(mainId)] || []).filter((member) => checks.returnCommentFor(member) === comment).length;
-    },
-    /** «Назначить всем»: один комментарий возврата каждому активному заказу комплекта. */
     async assignKitComment(mainId, { reasons = [], custom = "" } = {}) {
       const main = String(mainId);
-      const checks = useChecksStore();
+      await this.ensureMembers(main);
+      const head = this.returnHead(main);
+      if (!head) throw new Error("Нет активного заказа для возврата комплекта");
       const text = String(custom || "").trim();
       const comment = buildReturnComment(reasons, text);
-      if (!comment) return 0;
-      const members = await this.ensureMembers(main);
-      for (const member of members) {
-        checks.setReturnComment(member, comment);
-        // Черновик причин заказа: карточка (ReturnReasons) покажет тот же выбор и не перезапишет его.
-        const draft = returnDraft(orderIdentity(member));
-        draft.selected = [...reasons];
-        draft.custom = text;
-        draft.touched = true;
-        draft.reviewed = true;
-      }
-      this.kitComments[main] = { comment, reasons: [...reasons], custom: text };
-      return members.length;
+      useChecksStore().setReturnComment(head, comment);
+      Object.assign(returnDraft(orderIdentity(head)), {
+        selected: [...reasons], custom: text, touched: true, reviewed: true,
+      });
     },
-    /** «Снять со всех»: убрать комментарий возврата у всех заказов комплекта. */
     async clearKitComment(mainId) {
-      const main = String(mainId);
-      const checks = useChecksStore();
-      const members = await this.ensureMembers(main);
-      for (const member of members) {
-        checks.setReturnComment(member, "");
-        const draft = returnDraft(orderIdentity(member));
-        draft.selected = [];
-        draft.custom = "";
-        draft.touched = true;
-      }
-      delete this.kitComments[main];
-      return members.length;
+      await this.assignKitComment(mainId);
     },
     /** Заказ из ответа действия (правка сгиба и т. п.) — заменить строку на месте. */
     applyOrderUpdate(order) {

@@ -1020,6 +1020,10 @@ class BatchProcessor:
             # Вместо строки предупреждения — пометка коррекции (интерфейс показывает её значком).
             check.needs_resample = True
             check.size_fix = self._pdf_size_fix(check, auto=True)
+            # 26383176: рамка клиента позволяет обрезать PDF без масштаба, но
+            # исходный лист не того размера. Сборку оставляем для сверки превью.
+            if check.no_scale and any(getattr(p, "client_box", None) for p in plans.values()):
+                check.pdf_size_mismatch = True
         else:
             details = self._pdf_resize_details(plans)
             change = f"{actual[0]:.1f}x{actual[1]:.1f} → {target[0]:.1f}x{target[1]:.1f} мм"

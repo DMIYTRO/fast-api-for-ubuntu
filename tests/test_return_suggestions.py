@@ -706,3 +706,18 @@ def test_size_beyond_correction_makes_order_red_even_with_diagnostic_pdf():
     item.resample_reason = "для приведения к размеру: белые поля; максимум коррекции 10.0 мм с каждого края — пришлите макет нужного размера"
     order = OrderCheck(order_id="26362200", customer_id="14170", files=[item])
     assert completed_order_status(order, OrderArtifacts(pdf_kind="diagnostic")) == "error"
+
+
+def test_kit_client_box_crop_suggests_sra3_with_both_sizes(reasons):
+    name = "15_KS(K)_(SRA3)_(434x314)_1-0_(19554-26383176)_1.pdf"
+    dto = order_dto(name=name, expected=(314, 434))
+    dto["errors"] = [
+        f"{name}: размер исходного PDF не совпадает с ожидаемым. "
+        "PDF 320.0x450.0 → 314.0x434.0 мм (callas): обрезка по рамке клиента BleedBox без масштабирования"
+    ]
+    items = suggest_return_reasons(dto, reasons)
+    assert signals(items) == ["size_reference_sra3"]
+    assert items[0]["preselect"]
+    assert "320х450 мм" in items[0]["text"] and "314х434 мм" in items[0]["text"]
+    dto["revision_check"] = {"errors": []}
+    assert not suggest_return_reasons(dto, reasons)

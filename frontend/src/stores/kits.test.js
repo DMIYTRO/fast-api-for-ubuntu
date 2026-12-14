@@ -141,24 +141,18 @@ describe("kits store", () => {
     expect(kits.viewOf(MAIN)).not.toHaveProperty("fullId");
   });
 
-  it("assigns one kit comment to every active member, loaded or not, and clears it", async () => {
+  it("assigns one kit comment only to the main order and clears it", async () => {
     const { kits, checks } = await setupRun();
     fakeKitOrders(MEMBERS.map((item) => dto(item.order_id, { status: item.status })), MEMBERS);
 
-    const count = await kits.assignKitComment(MAIN, { reasons: ["Низкое разрешение изображений"], custom: "Проверьте фамилии" });
-    expect(count).toBe(4);
+    await kits.assignKitComment(MAIN, { reasons: ["Низкое разрешение изображений"], custom: "Проверьте фамилии" });
     expect(api.kitOrders).toHaveBeenCalledWith("run-1", MAIN, { page: 1, page_size: 1, filter: "all" });
     const expected = "Низкое разрешение изображений.\nПроверьте фамилии.";
-    for (const item of MEMBERS) expect(checks.returnCommentFor(item)).toBe(expected);
-    expect(peekReturnDraft(orderIdentity(MEMBERS[3]))).toMatchObject({ selected: ["Низкое разрешение изображений"], custom: "Проверьте фамилии", touched: true });
-    expect(kits.assignedCount(MAIN)).toBe(4);
-
-    checks.setReturnComment(MEMBERS[0], "Другое");
-    expect(kits.assignedCount(MAIN)).toBe(3);
-
+    for (const item of MEMBERS) expect(checks.returnCommentFor(item)).toBe(item.order_id === MAIN ? expected : "");
+    expect(peekReturnDraft(orderIdentity(MEMBERS[2]))).toMatchObject({ touched: true });
+    expect(peekReturnDraft(orderIdentity(MEMBERS[3]))).toBeUndefined();
     await kits.clearKitComment(MAIN);
     for (const item of MEMBERS) expect(checks.returnCommentFor(item)).toBe("");
-    expect(kits.assignedCount(MAIN)).toBe(0);
   });
 
   it("selects printable kit members across pages of 100 for print", async () => {
@@ -173,7 +167,7 @@ describe("kits store", () => {
     expect(result).toEqual({ total: 130, selected: 125, skipped: 5 });
     expect(checks.selected).toHaveLength(125);
     expect(checks.canPrint).toBe(true);
-    expect(checks.selectedKits).toEqual([{ main_id: MAIN, size: 130, selected: 125, head_id: "1005", comment: "" }]);
+    expect(checks.selectedKits).toEqual([{ main_id: MAIN, size: 130, selected: 125, head_id: "1000", comment: "" }]);
   });
 
   it("selects the whole kit across pages when the main order is ticked, and clears it when unticked", async () => {
@@ -198,13 +192,13 @@ describe("kits store", () => {
     const { kits, checks } = await setupRun();
     fakeKitOrders(MEMBERS.map((item) => dto(item.order_id, { status: item.status })), MEMBERS);
     vi.spyOn(api, "orders").mockResolvedValue({ items: [], total: 0 });
-    const reject = vi.spyOn(api, "prepareReject").mockImplementation(async ({ order_ids }) => [{ order_id: order_ids[0], aggregate_id: order_ids[0], status: "prepared" }]);
+    const reject = vi.spyOn(api, "prepareReject").mockImplementation(async () => MEMBERS.map(item => ({ ...item, status: "prepared" })));
     await kits.assignKitComment(MAIN, { reasons: [], custom: "Комментарий комплекта" });
 
     const result = await kits.selectForAction(MAIN, "reject");
     expect(result.selected).toBe(4);
     await checks.act("reject", "");
-    expect(reject.mock.calls.map(([body]) => body.order_ids[0])).toEqual(["36056:26234881", "36056:26234882", "36056:26234883", "36056:26234884"]);
+    expect(reject.mock.calls.map(([body]) => body.order_ids[0])).toEqual(["36056:26234881"]);
     expect(reject.mock.calls[0][0].comment).toBe("Комментарий комплекта.");
     expect(checks.selected).toEqual([]);
   });
@@ -219,19 +213,20 @@ describe("kits store", () => {
       return_suggestions: item.order_id === "26234883" ? [{ ...size, order_ids: undefined }] : [],
     })), MEMBERS);
     vi.spyOn(api, "orders").mockResolvedValue({ items: [], total: 0 });
-    const reject = vi.spyOn(api, "prepareReject").mockImplementation(async ({ order_ids }) => [{ order_id: order_ids[0], aggregate_id: order_ids[0], status: "prepared" }]);
+    const reject = vi.spyOn(api, "prepareReject").mockImplementation(async () => MEMBERS.map(item => ({ ...item, status: "prepared" })));
 
     await kits.selectForAction(MAIN, "reject");
     const main = checks.selectedOrders.find((order) => order.order_id === MAIN);
     expect(main.kit_return_suggestions).toEqual([size, maybe]);
+    expect(checks.selectedReturnOrders.map(item => item.order_id)).toEqual([MAIN]);
+    expect(Object.keys(checks.selectedReturnComments)).toEqual([orderIdentity(main)]);
     expect(checks.selectedOrders.filter((order) => order.kit_return_suggestions)).toHaveLength(1);
     expect(checks.selectedKits).toEqual([{ main_id: MAIN, size: 5, selected: 4, head_id: MAIN, comment: `${size.text}.` }]);
 
     await checks.act("reject", "");
     const comments = Object.fromEntries(reject.mock.calls.map(([body]) => [body.order_ids[0], body.comment]));
     expect(comments[`36056:${MAIN}`]).toBe(`${size.text}.`);
-    expect(comments["36056:26234883"]).toBe(`${size.text}.`);
-    expect(comments["36056:26234884"]).toBe("");
+    expect(reject).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the operator's own reasons for the main order over the kit suggestions", async () => {
@@ -242,6 +237,15 @@ describe("kits store", () => {
     const main = checks.selectedOrders.find((order) => order.order_id === MAIN);
     checks.setReturnComment(main, "Свой текст.");
     expect(checks.selectedKits[0].comment).toBe("Свой текст.");
+  });
+
+  it("uses the main comment even when only a suborder was selected", async () => {
+    const { kits, checks } = await setupRun([summary({ return_head_id: `36056:${MAIN}`, return_suggestions: [{ text: "Размер", preselect: true }] })]);
+    fakeKitOrders(MEMBERS.map(item => dto(item.order_id)), MEMBERS);
+    await kits.selectForAction(MAIN, "reject");
+    checks.selected = [orderIdentity(MEMBERS[0])];
+    expect(checks.selectedReturnOrders[0].order_id).toBe(MAIN);
+    expect(checks.selectedReturnComments[orderIdentity(MEMBERS[2])]).toBe("Размер.");
   });
 
   it("refreshes summaries after order events (debounced)", async () => {

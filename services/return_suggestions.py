@@ -101,6 +101,13 @@ _LOW_DPI_AFTER_CORRECTION_RE = re.compile(r"после коррекции эфф
 #: Размер за пределами коррекции («максимум коррекции … пришлите макет нужного размера»):
 #: файл заведомо не того размера — причина отмечается сама, с реальным размером в тексте.
 _BEYOND_CORRECTION_RE = re.compile(r"максимум коррекции .*пришлите макет нужного размера", re.IGNORECASE)
+# Ошибка проверки обрезки по рамке клиента (26383176). Формат сообщения
+# сохраняется и в уже завершённых проверках, где размер записан через стрелку.
+_CLIENT_CROP_RE = re.compile(
+    r": размер исходного PDF не совпадает с ожидаемым\. PDF "
+    r"([\d.]+x[\d.]+) → ([\d.]+x[\d.]+) мм \(callas\): обрезка по рамке клиента ",
+    re.IGNORECASE,
+)
 _SIZE_TEXT_RE = re.compile(
     r"размер (\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) мм[;,] ожидается (\d+(?:\.\d+)?)x(\d+(?:\.\d+)?) мм",
     re.IGNORECASE,
@@ -260,7 +267,16 @@ def _local_errors(dto: Mapping[str, Any]) -> list[tuple[str, Mapping[str, Any] |
         )
     else:
         for key in ("errors", "processing_errors"):
-            result.extend((_message_text(item), None) for item in dto.get(key) or ())
+            for error in dto.get(key) or ():
+                message = _message_text(error)
+                crop = _CLIENT_CROP_RE.search(message)
+                if crop:
+                    # Как у обычной ошибки размера, с привязкой к нужной стороне.
+                    name = message[:crop.start()]
+                    source = next((item for item in files if _file_name(item) == name), None)
+                    result.append((f"размер {crop[1]} мм; ожидается {crop[2]} мм", source))
+                else:
+                    result.append((message, None))
         for item in files:
             result.extend((_message_text(message), item) for message in item.get("errors") or ())
     return [(message, item) for message, item in result if message]

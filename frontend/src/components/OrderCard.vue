@@ -15,8 +15,7 @@ import { orderIssueGroups } from "./issueGroups.js";
 import { actionResultView } from "./actionResult.js";
 import SourceTypeIcons from "./SourceTypeIcons.vue";
 
-// Колонка «Норма» в таблице параметров пока скрыта; вернуть — поставить true.
-const SHOW_NORM = false;
+import InspectionTable from "./InspectionTable.vue";
 import InkCoverage from "./InkCoverage.vue";
 import { availableFixes, checkPolicyBadge, disabledFixes, dpiDownsampleBadge, fontLabel, fontsInfo, iccOff, isOverprintGroup, recommendedFixes, sizeFixBadge, visiblePrepressNotices } from "./prepress.js";
 import { inkCoverageFlagLabel, inkCoverageMainFlag, inkCoverageTitle } from "./inkCoverage.js";
@@ -100,18 +99,6 @@ const sideRotation = computed(() => {
 const tiffFlattenTitle = computed(() => flattenedTiffs.value.map((file) => `${file.name || file.filename || "TIFF"}: сведён сохранённый видимый композит; видимых слоёв ${file.tiff_visible_layer_count ?? "—"}, скрытых ${file.tiff_hidden_layer_count ?? "—"}`).join("; "));
 const colorMode = computed(() => parsed.value.front_colors != null ? `${parsed.value.front_colors}-${parsed.value.back_colors ?? 0}` : "—");
 const declaredSize = computed(() => parsed.value.width_mm && parsed.value.height_mm ? `${parsed.value.width_mm} × ${parsed.value.height_mm} мм` : "Размер не указан");
-const formatNumber = (input, decimals = 1) => {
-  const number = Number(input);
-  return Number.isFinite(number) ? number.toFixed(decimals) : "—";
-};
-const formatMm = (input) => formatNumber(input, 1);
-// Ожидаемый размер с вылетами считает бэкенд (expected_mm): у (SRA3)/(SRA3P) это эталон
-// 314×434 / 324×471 без прибавки вылетов; у старых запусков — формат + 4 мм.
-const expectedSize = computed(() => {
-  const expected = face.value?.expected_mm;
-  if (Array.isArray(expected) && expected.length === 2) return `${formatMm(expected[0])} × ${formatMm(expected[1])} мм`;
-  return parsed.value.width_mm && parsed.value.height_mm ? `${formatMm(parsed.value.width_mm + 4)} × ${formatMm(parsed.value.height_mm + 4)} мм` : "—";
-});
 const issueText = (value) => typeof value === "string" ? value : value?.message || value?.code;
 // Локальные проблемы группируются по типу (order.issue_groups с бэкенда, иначе на месте);
 // проблемы PitStop показывает PitStopReport.
@@ -159,34 +146,6 @@ const successful = computed(() => {
   const verdict = String(props.order.pitstop.verdict || "").toLowerCase();
   return execution === "completed" && ["passed", "ok", "success"].includes(verdict);
 });
-const value = (input, suffix = "") => input != null && input !== "" ? `${input}${suffix}` : "—";
-// Растр без разрешения в файле: мм и DPI неизвестны (72 — заглушка), показываем пиксели.
-const size = (file) => {
-  if (!file) return "—";
-  if (file.broken) return "битый файл";
-  if (file.resolution_specified === false) {
-    // Разрешения в файле нет: пересчёт пикселей при assumed_dpi (как в программах оператора).
-    const [w, h] = file.assumed_size_mm || [];
-    return w && h
-      ? `≈${formatMm(w)} × ${formatMm(h)} мм (при ${Math.round(file.assumed_dpi)} DPI)`
-      : `${value(file.width_px)} × ${value(file.height_px)} px`;
-  }
-  return `${formatMm(file.width_mm ?? file.actual_width_mm)} × ${formatMm(file.height_mm ?? file.actual_height_mm)} мм`;
-};
-const dpi = (file) => {
-  if (!file) return "—";
-  if (file.broken) return "битый файл";
-  if (file.resolution_specified === false) return "Не указано в файле";
-  if (file.pdf_content_type === "vector") return "Вектор";
-  const x = file.dpi_x ?? file.pdf_min_dpi ?? file.dpi;
-  const y = file.dpi_y ?? file.pdf_min_dpi ?? file.dpi;
-  return x != null || y != null
-    ? `${formatNumber(x)} × ${formatNumber(y)} DPI`
-    : "Не определяется";
-};
-const color = (file) => file?.colorspace || file?.color_space || "—";
-const format = (file) => file?.format || file?.actual_format || "—";
-const rotation = (file) => file ? `${file.rotation_degrees || 0}°` : "—";
 // Заказ отменён клиентом в Сборке: не проверялся, исходники удалены (старые запуски —
 // перенесены в Cancelled); в списке заказов такая карточка не показывается.
 const sborkaCancelled = computed(() => props.order?.sborka_cancelled || null);
@@ -418,7 +377,7 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
         <span>Файлов <b>{{ files.length }}</b></span>
       </div>
       <div class="order-head-actions">
-        <ReturnReasons v-if="!sborkaCancelled" :order="order" :reasons="reasons" @change="$emit('return-comment', $event)" />
+        <ReturnReasons v-if="!sborkaCancelled && (!order.kit?.main_id || order.kit_return_suggestions || String(order.kit.main_id) === String(order.order_id))" :order="order" :reasons="reasons" @change="$emit('return-comment', $event)" />
         <button v-if="!sborkaCancelled" type="button" class="paid-design" :class="{ active: paidDesign }" :aria-pressed="paidDesign" title="Предложить клиенту платную доработку" @click.stop="$emit('return-design', !paidDesign)">
           Платная доработка
         </button>
@@ -480,20 +439,7 @@ onBeforeUnmount(() => layeredTiffPolls.forEach(clearTimeout));
       </section>
 
       <section class="inspection-column">
-        <p class="section-title">Параметры проверки</p>
-        <div class="specs-scroll">
-          <table class="specs-table">
-            <thead><tr><th>Параметр</th><th>Face</th><th v-if="back">Back</th><th v-if="SHOW_NORM">Норма</th></tr></thead>
-            <tbody>
-              <tr><th>Размер с вылетами</th><td>{{ size(face) }}</td><td v-if="back">{{ size(back) }}</td><td v-if="SHOW_NORM">{{ expectedSize }}</td></tr>
-              <tr><th>Разрешение</th><td>{{ dpi(face) }}</td><td v-if="back">{{ dpi(back) }}</td><td v-if="SHOW_NORM">≥ 250 DPI</td></tr>
-              <tr><th>Цветовая модель</th><td>{{ color(face) }}</td><td v-if="back">{{ color(back) }}</td><td v-if="SHOW_NORM">CMYK</td></tr>
-              <tr><th>Формат файла</th><td>{{ format(face) }}</td><td v-if="back">{{ format(back) }}</td><td v-if="SHOW_NORM">JPG / JPEG / TIFF / PDF</td></tr>
-              <tr v-if="fonts && fonts.count > 0" class="fonts-row"><th>Шрифты</th><td :colspan="back ? 2 : 1"><b>{{ fonts.count }}</b>: {{ fontsList }}</td><td v-if="SHOW_NORM">Кривые</td></tr>
-              <tr><th>Автоповорот</th><td>{{ rotation(face) }}</td><td v-if="back">{{ rotation(back) }}</td><td v-if="SHOW_NORM">Минимальный</td></tr>
-            </tbody>
-          </table>
-        </div>
+        <InspectionTable :face="face === back ? null : face" :back="back" :fonts="fonts" :fonts-list="fontsList" />
 
         <div v-if="groupedErrors.length" class="issue-list errors">
           <strong>Ошибки проверки</strong>

@@ -31,7 +31,7 @@ async function mountDashboard() {
   vi.spyOn(api, "orders").mockResolvedValue({ items: [{ aggregate_id: "36056:7", customer_id: "36056", order_id: "7", status: "passed", files: [] }], total: 1, total_pages: 1, counts: { all: 4 } });
   vi.spyOn(api, "runKits").mockResolvedValue({ kits: {} });
   vi.spyOn(api, "kitGroups").mockResolvedValue({
-    kits: [{ main_id: MAIN, size: 3, present: 3, incomplete: false, missing_ids: [], customer_id: "36056", format: "90x50", status: "error", counts: { error: 1, warning: 1, passed: 1 }, active: 3 }],
+    kits: [{ main_id: MAIN, return_head_id: "36056:" + MAIN, return_suggestions: [{ text: "Розмір SRA3", preselect: true, order_ids: ["26234883"] }], size: 3, present: 3, incomplete: false, missing_ids: [], customer_id: "36056", format: "90x50", status: "error", counts: { error: 1, warning: 1, passed: 1 }, active: 3 }],
     grouped_order_ids: MEMBERS.map((order) => order.aggregate_id),
   });
   vi.spyOn(api, "kitOrders").mockImplementation(async (_run, _main, { page = 1, page_size = 20 }) => ({
@@ -58,6 +58,8 @@ it("«Вернуть комплект» selects every active member and opens th
   await mountDashboard();
   [...host.querySelectorAll(".kit-card button")].find((item) => item.textContent.includes("Вернуть комплект")).click();
   await vi.waitFor(() => expect(document.querySelector(".kit-return-warning")).not.toBeNull());
+  expect(document.querySelectorAll(".bulk-return-order")).toHaveLength(1);
+  expect(document.querySelector(".bulk-return-order").textContent).toContain("Розмір SRA3");
   expect(api.kitOrders).toHaveBeenCalledWith("run-1", MAIN, { page: 1, page_size: 100, filter: "all" });
   expect(document.querySelector(".action-bar").textContent).toContain("Выбрано: 3");
   expect(document.querySelector(".kit-return-warning").textContent).toContain(`Комплект ${MAIN}`);
@@ -75,14 +77,17 @@ it("«В печать» selects only printable members and goes straight to the 
 const clickKitButton = (text) => [...host.querySelectorAll(".kit-card button")].find((item) => item.textContent.includes(text)).click();
 const confirmReturn = async () => {
   await vi.waitFor(() => expect(document.querySelector(".kit-return-warning")).not.toBeNull());
+  expect(document.querySelectorAll(".bulk-return-order")).toHaveLength(1);
+  expect(document.querySelector(".bulk-return-order").textContent).toContain("Розмір SRA3");
   document.querySelector(".kit-return-warning").closest("form").querySelector("button.danger").click();
 };
 
 it("shows a failed kit return in the kit card and in its rows, and clears it on the next kit action", async () => {
   await mountDashboard();
-  vi.spyOn(api, "prepareReject").mockImplementation(async ({ order_ids: [id] }) => [id === "36056:26234881"
-    ? { order_id: "26234881", aggregate_id: id, status: "error", message: "Не найдено сформированное превью" }
-    : { order_id: id.split(":")[1], aggregate_id: id, status: "rejected", code: "kit_main_failed", message: "Главный заказ комплекта не возвращён" }]);
+  vi.spyOn(api, "prepareReject").mockResolvedValue([
+    { order_id: "26234881", aggregate_id: "36056:26234881", status: "error", message: "Не найдено сформированное превью" },
+    ...["26234882", "26234883"].map(order_id => ({ order_id, aggregate_id: "36056:" + order_id, status: "rejected", code: "kit_main_failed", message: "Главный заказ комплекта не возвращён" })),
+  ]);
   clickKitButton("Вернуть комплект");
   await confirmReturn();
   await vi.waitFor(() => expect(host.querySelector(".kit-action-outcome")).not.toBeNull());
@@ -120,7 +125,7 @@ it("opens the usual conflict prompt for a kit return and retries with the chosen
       conflicted = true;
       return [{ order_id: "26234881", aggregate_id: id, status: "conflict", conflict: { destination_path: "/Troubles/26234881/a.pdf" } }];
     }
-    return [{ order_id: id.split(":")[1], aggregate_id: id, status: "prepared", conflict_strategy }];
+    return ["26234881", "26234882", "26234883"].map(order_id => ({ order_id, aggregate_id: "36056:" + order_id, status: "prepared", conflict_strategy }));
   });
   clickKitButton("Вернуть комплект");
   await confirmReturn();
@@ -129,8 +134,8 @@ it("opens the usual conflict prompt for a kit return and retries with the chosen
   expect(host.querySelector(".kit-action-outcome").textContent).toContain("Конфликт файлов");
 
   [...document.querySelectorAll(".confirm-card button")].find((item) => item.textContent === "Сохранить под новым именем").click();
-  await vi.waitFor(() => expect(reject.mock.calls.filter(([body]) => body.conflict_strategy === "rename")).toHaveLength(3));
+  await vi.waitFor(() => expect(reject.mock.calls.filter(([body]) => body.conflict_strategy === "rename")).toHaveLength(1));
   const retried = reject.mock.calls.filter(([body]) => body.conflict_strategy === "rename").map(([body]) => body.order_ids[0]);
-  expect(retried).toEqual(["36056:26234881", "36056:26234882", "36056:26234883"]);
+  expect(retried).toEqual(["36056:26234881"]);
   await vi.waitFor(() => expect(host.querySelector(".kit-action-outcome .kit-outcome-lines")?.textContent).toBe("Возвращено 3"));
 });

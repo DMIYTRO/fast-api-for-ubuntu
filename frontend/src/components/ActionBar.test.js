@@ -140,15 +140,16 @@ describe("ActionBar return dialog", () => {
     expect(actions).toEqual([["reject", { selected: ["Розмір не збігається"], custom: "" }]]);
   });
 
-  it("marks kit members that go back through the kit's head order", async () => {
+  it("shows the kit return recipient", async () => {
     mountReturn({
-      orders: [{ order_id: "201", kit: { main_id: "200", position: 2 } }, { order_id: "200", kit: { main_id: "200", position: 1 } }],
+      orders: [{ order_id: "200", kit: { main_id: "200", position: 1 } }],
       selectedIds: ["legacy:201", "legacy:200"], comments: {},
     });
     await openReturn();
     const orders = [...document.querySelectorAll(".bulk-return-order")].map((item) => item.textContent);
     expect(orders[0]).toContain("№ 200");
-    expect(orders[1]).toContain("через заказ № 200");
+    expect(orders).toHaveLength(1);
+    expect(orders[0]).toContain("комплект 200");
   });
 });
 

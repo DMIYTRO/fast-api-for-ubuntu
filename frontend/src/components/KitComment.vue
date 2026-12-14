@@ -3,10 +3,10 @@ import { computed, onMounted, ref } from "vue";
 import { useKitsStore } from "../stores/kits.js";
 import { buildReturnComment, CONFIDENCE_LABELS, peekReturnDraft } from "../stores/returnDrafts.js";
 
-// Комментарий возврата для всего комплекта: назначить всем активным заказам или снять со всех.
+// Комментарий возврата хранится только у головного заказа.
 // «Предложено проверкой» — подсказки всех активных заказов комплекта (сводка комплекта);
 // уверенные из них уже идут по умолчанию в комментарий заказа, через который возврат уйдёт в Sborka.
-const props = defineProps({ mainId: { type: String, required: true }, reasons: { type: Array, default: () => [] }, total: { type: Number, default: 0 } });
+const props = defineProps({ mainId: { type: String, required: true }, reasons: { type: Array, default: () => [] } });
 const kits = useKitsStore();
 const summary = computed(() => kits.summaryOf(props.mainId));
 const suggestions = computed(() => {
@@ -17,15 +17,11 @@ const suggestions = computed(() => {
 const suggestedTexts = computed(() => new Set(suggestions.value.map((item) => item.text)));
 const headId = computed(() => String(summary.value?.return_head_id || ""));
 const headNumber = computed(() => headId.value.split(":").pop() || props.mainId);
-// Начальный выбор: назначенный ранее комментарий комплекта, затем правка оператора в карточке
-// головного заказа, иначе — уверенные предложения проверки (то, что уйдёт по умолчанию).
-const saved = kits.commentOf(props.mainId);
+// У карточки и комплекта один черновик, включая снятые вручную подсказки.
 const headDraft = headId.value ? peekReturnDraft(`aggregate:${headId.value}`) : undefined;
-const initial = saved.comment
-  ? { reasons: saved.reasons, custom: saved.custom }
-  : headDraft?.touched
-    ? { reasons: headDraft.selected, custom: headDraft.custom }
-    : { reasons: suggestions.value.filter((item) => item.preselect === true).map((item) => item.text), custom: "" };
+const initial = headDraft?.touched
+  ? { reasons: headDraft.selected, custom: headDraft.custom }
+  : { reasons: suggestions.value.filter(item => item.preselect === true).map(item => item.text), custom: "" };
 const selected = ref([...initial.reasons]);
 const custom = ref(initial.custom || "");
 const search = ref("");
@@ -45,11 +41,6 @@ const ordersText = (item) => {
   return ids.length > 5 ? `${shown} и ещё ${ids.length - 5}` : shown;
 };
 const preview = computed(() => buildReturnComment(selected.value, custom.value));
-const members = computed(() => kits.members[props.mainId] || []);
-const memberTotal = computed(() => members.value.length || props.total);
-const assigned = computed(() => kits.assignedCount(props.mainId));
-const assignedComment = computed(() => kits.commentOf(props.mainId).comment);
-
 onMounted(() => { kits.ensureMembers(props.mainId).catch(() => {}); });
 
 function toggle(text) {
@@ -59,17 +50,17 @@ async function assign() {
   if (!preview.value) return;
   busy.value = true; message.value = "";
   try {
-    const count = await kits.assignKitComment(props.mainId, { reasons: selected.value, custom: custom.value });
-    message.value = `Комментарий назначен ${count} заказам комплекта.`;
+    await kits.assignKitComment(props.mainId, { reasons: selected.value, custom: custom.value });
+    message.value = `Комментарий сохранён для заказа № ${props.mainId}.`;
   } catch (error) { message.value = error.message; }
   finally { busy.value = false; }
 }
 async function clearAll() {
   busy.value = true; message.value = "";
   try {
-    const count = await kits.clearKitComment(props.mainId);
+    await kits.clearKitComment(props.mainId);
     selected.value = []; custom.value = "";
-    message.value = `Комментарий снят с ${count} ${count % 10 === 1 && count % 100 !== 11 ? "заказа" : "заказов"} комплекта.`;
+    message.value = "Комментарий снят.";
   } catch (error) { message.value = error.message; }
   finally { busy.value = false; }
 }
@@ -77,7 +68,7 @@ async function clearAll() {
 
 <template>
   <section class="kit-comment" aria-label="Комментарий для комплекта">
-    <p class="kit-comment-note">Sborka получит один комментарий — через главный заказ {{ mainId }}<template v-if="headNumber !== String(mainId)"> (главного нет в проверке: текст возьмётся из заказа {{ headNumber }})</template>. Предложения проверки по всем заказам комплекта отмечены и уйдут по умолчанию; «Назначить всем» даст выбранный текст каждому заказу комплекта.</p>
+    <p class="kit-comment-note">Sborka получит один комментарий — через главный заказ {{ mainId }}<template v-if="headNumber !== String(mainId)"> (главного нет в проверке: текст возьмётся из заказа {{ headNumber }})</template>. Причины всех частей собраны здесь без повторов.</p>
     <div class="kit-comment-body">
       <div class="kit-comment-pick">
         <div v-if="suggestions.length" class="kit-comment-suggestions">
@@ -105,9 +96,8 @@ async function clearAll() {
         <pre v-if="preview" class="kit-comment-preview">{{ preview }}</pre>
         <p v-else class="muted">Выберите причины или напишите комментарий.</p>
         <div class="kit-comment-actions">
-          <button type="button" class="button primary small" :disabled="busy || !preview" @click="assign">Назначить всем</button>
-          <button type="button" class="button secondary small" :disabled="busy" @click="clearAll">Снять со всех</button>
-          <span class="kit-comment-count" :title="assignedComment ? `Назначено:\n${assignedComment}` : ''">назначено {{ assigned }} из {{ memberTotal }}</span>
+          <button type="button" class="button primary small" :disabled="busy || !preview" @click="assign">Сохранить для комплекта</button>
+          <button type="button" class="button secondary small" :disabled="busy" @click="clearAll">Снять комментарий</button>
         </div>
         <p v-if="message" class="kit-comment-message" role="status">{{ message }}</p>
       </div>

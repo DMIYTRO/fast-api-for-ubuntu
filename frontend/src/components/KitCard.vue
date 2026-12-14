@@ -193,7 +193,7 @@ function togglePageSelection() {
         <b v-if="!view.open">{{ kit.present ?? active }}</b>
       </button>
     </div>
-    <KitComment v-if="commentOpen" :main-id="main" :reasons="reasons" :total="active" />
+    <KitComment v-if="commentOpen" :main-id="main" :reasons="reasons" />
     <div v-if="actionOutcome" class="kit-note kit-action-outcome" :class="actionOutcome.tone === 'ok' ? 'note-ok' : 'note-bad'" :role="actionOutcome.tone === 'ok' ? 'status' : 'alert'">
       <span class="kit-outcome-lines"><span v-for="line in actionOutcome.lines" :key="line">{{ line }}</span></span>
       <button type="button" class="kit-link" aria-label="Скрыть итог" @click="kits.dismissActionOutcome(main)">×</button>

@@ -45,42 +45,30 @@ const ownLinesFor = (order) => {
   const text = props.comments?.[orderIdentity(order)] || props.comments?.[String(order.order_id ?? order.id)] || "";
   return text.split("\n").filter(Boolean).map((line) => ({ source: line, custom: true, text: line, readonly: true }));
 };
-// Что уйдёт по каждому выбранному заказу — в том же порядке, что и запросы
-// (заказы комплекта подряд, первым тот, через который комплект уходит в Sborka).
+// Один комментарий на комплект или одиночный заказ.
 const preview = computed(() => {
   const orders = props.orders?.length
     ? props.orders
     : (props.selectedIds || []).map((id) => ({ id, order_id: id }));
-  const groupsByKey = new Map();
-  orders.forEach((order, index) => {
-    const key = order.kit?.main_id ? `kit:${order.kit.main_id}` : `order:${index}`;
-    if (!groupsByKey.has(key)) groupsByKey.set(key, []);
-    groupsByKey.get(key).push(order);
-  });
-  return [...groupsByKey.values()].flatMap((group) => {
-    const sorted = [...group].sort((a, b) => (a.kit?.position ?? 0) - (b.kit?.position ?? 0));
-    const headId = String(sorted[0].order_id ?? sorted[0].id);
-    return sorted.map((order, index) => {
-      const own = ownLinesFor(order);
-      const seen = new Set(own.map((line) => reasonKey(line.source)));
-      // Как combineReturnComment: общая причина, которая у заказа уже есть, не повторяется.
-      const common = returnCommentLines(selectedReasons.value.filter((item) => !seen.has(reasonKey(item))), comment.value);
-      return {
-        order,
-        key: orderIdentity(order) || String(order.order_id ?? order.id),
-        id: String(order.order_id ?? order.id),
-        status: order.status || "",
-        kitMain: order.kit?.main_id ? String(order.kit.main_id) : "",
-        viaKit: order.kit?.main_id && index > 0 ? headId : "",
-        own,
-        common,
-        empty: !own.length && !common.length,
-      };
-    });
+  return orders.map(order => {
+    const own = ownLinesFor(order);
+    const seen = new Set(own.map((line) => reasonKey(line.source)));
+    // Как combineReturnComment: общая причина, которая у заказа уже есть, не повторяется.
+    const common = returnCommentLines(selectedReasons.value.filter((item) => !seen.has(reasonKey(item))), comment.value);
+    return {
+      order,
+      key: orderIdentity(order) || String(order.order_id ?? order.id),
+      id: String(order.order_id ?? order.id),
+      status: order.status || "",
+      kitMain: order.kit?.main_id ? String(order.kit.main_id) : "",
+      own,
+      common,
+      empty: !own.length && !common.length,
+    };
   });
 });
 const preparedCount = computed(() => preview.value.filter((item) => item.own.length).length);
-const emptyCount = computed(() => preview.value.filter((item) => !item.viaKit && item.empty).length);
+const emptyCount = computed(() => preview.value.filter((item) => item.empty).length);
 
 function prepare(action) {
   if (action === "print" && props.needsPrintConfirmation) mode.value = "force-print";
@@ -152,7 +140,7 @@ defineExpose({ prepare });
         <div>
           <p class="eyebrow">Выбрано заказов: {{ count }}</p>
           <h3>Вернуть на доработку</h3>
-          <span>Для каждого заказа будет создан отдельный запрос в Sborka с его номером, комментарием и превью. Справа — точный текст, который получит клиент.</span>
+          <span>В Sborka уйдёт один запрос на комплект или одиночный заказ. Справа — точный текст, который получит клиент.</span>
         </div>
         <button type="button" class="icon-button" aria-label="Закрыть" @click="mode = ''">×</button>
       </header>
@@ -162,7 +150,7 @@ defineExpose({ prepare });
           <div v-if="incompleteKits.length" class="kit-return-warning" role="alert"><strong>Неполный комплект</strong><span v-for="kit in incompleteKits" :key="kit.main_id">Комплект {{ kit.main_id }}: ожидается {{ kit.size }}, в проверке {{ kit.present }}<template v-if="kit.missing_ids.length">; нет заказов: {{ kit.missing_ids.join(", ") }}</template>. Заказчик прислал не весь комплект — он целиком уйдёт на доработку.</span><label><input type="checkbox" v-model="incompleteConfirmed"> Подтверждаю возврат неполного комплекта клиенту</label></div>
           <div v-for="kit in kits" :key="kit.main_id" class="kit-return-warning" role="alert"><strong>Комплект {{ kit.main_id }} ({{ kit.size }} заказов, выбрано {{ kit.selected }})</strong><span>Sborka вернёт клиенту весь комплект одним возвратом через главный заказ {{ kit.main_id }}: один комментарий и одно превью. Все заказы комплекта в этой проверке тоже будут возвращены; заказы, которые ещё проверяются, — после окончания проверки.</span></div>
           <template v-if="reasons?.length">
-            <p class="return-suggestions-title bulk-return-title">Общие причины — добавятся ко всем выбранным заказам</p>
+            <p class="return-suggestions-title bulk-return-title">Общие причины для выбранных заказов и комплектов</p>
             <div class="return-search">
               <input ref="searchInput" v-model="reasonSearch" type="search" placeholder="Поиск по тексту и категории…" aria-label="Поиск причины">
               <button v-if="collapsible && groups.length" type="button" class="return-expand-all" @click="toggleAllGroups">{{ allExpanded ? "Свернуть все" : "Развернуть все" }}</button>
@@ -208,28 +196,24 @@ defineExpose({ prepare });
           </div>
           <p v-if="emptyCount" class="bulk-return-empty-warning" role="alert">Без комментария: {{ emptyCount }} {{ emptyCount === 1 ? "заказ" : "заказов" }}. Отметьте общие причины или выберите причины в карточке заказа (💬).</p>
           <ul class="bulk-return-orders">
-            <li v-for="item in preview" :key="item.key" class="bulk-return-order" :class="[item.status && `status-${item.status}`, { 'via-kit': item.viaKit, empty: !item.viaKit && item.empty }]">
+            <li v-for="item in preview" :key="item.key" class="bulk-return-order" :class="[item.status && `status-${item.status}`, { empty: item.empty }]">
               <div class="bulk-return-order-head">
                 <strong>№ {{ item.id }}</strong>
-                <span v-if="item.kitMain && !item.viaKit" class="bulk-return-tag kit">комплект {{ item.kitMain }} · в Sborka</span>
-                <span v-else-if="item.viaKit" class="bulk-return-tag kit">комплект {{ item.kitMain }}</span>
+                <span v-if="item.kitMain" class="bulk-return-tag kit">комплект {{ item.kitMain }} · в Sborka</span>
                 <span v-if="item.own.length" class="bulk-return-tag own">из карточки: {{ item.own.length }}</span>
                 <button v-if="item.own.length && !item.own[0].readonly" type="button" class="return-clear bulk-return-clear" :title="`Убрать все причины, назначенные в карточке заказа ${item.id}`" @click="emit('clear-return', item.order)">Убрать все</button>
               </div>
-              <p v-if="item.viaKit" class="bulk-return-note">Вернётся вместе с комплектом через заказ № {{ item.viaKit }} — отдельного комментария клиент не получит.</p>
-              <ul v-if="item.own.length || (!item.viaKit && item.common.length)" class="bulk-return-lines">
+              <ul v-if="item.own.length || item.common.length" class="bulk-return-lines">
                 <li v-for="line in item.own" :key="`own:${line.custom}:${line.source}`" class="bulk-return-line">
                   <span class="return-line-text">{{ line.text }}</span>
                   <button v-if="!line.readonly" type="button" class="return-line-remove" title="Убрать причину у этого заказа" :aria-label="`Убрать у заказа ${item.id}: ${line.source}`" @click="emit('remove-return-line', item.order, line)">×</button>
                 </li>
-                <template v-if="!item.viaKit">
                   <li v-for="line in item.common" :key="`common:${line.custom}:${line.source}`" class="bulk-return-line common" title="Общая причина из этого диалога">
                     <span class="return-line-text">{{ line.text }}</span>
                     <span class="bulk-return-tag common-tag">общая</span>
                   </li>
-                </template>
               </ul>
-              <p v-if="!item.viaKit && item.empty" class="bulk-return-note">Комментарий не выбран — Sborka получит пустой комментарий.</p>
+              <p v-if="item.empty" class="bulk-return-note">Комментарий не выбран — Sborka получит пустой комментарий.</p>
             </li>
           </ul>
         </aside>

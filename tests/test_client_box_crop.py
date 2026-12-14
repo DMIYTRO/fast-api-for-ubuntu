@@ -147,3 +147,29 @@ def test_scaled_size_correction_cannot_be_accepted(tmp_path):
         service.decide(source, "accept")
     assert (refused.value.status_code, refused.value.code) == (409, "callas_fix_scaled")
     assert service.decide(source, "reject")["status"] == "rejected"
+
+
+@pytest.mark.parametrize("marked, mismatch", [(True, True), (False, True), (True, False)])
+def test_client_box_crop_requires_review_for_wrong_no_scale_sheet(tmp_path, marked, mismatch):
+    from services.batch_adapter import OrderArtifacts, completed_order_status
+    from services.coordinator import _inspection_status
+    from services.dto import order_check_to_dto
+    from services.pdf_routing import folder_for_status
+
+    label = "(SRA3)_(434x314)" if marked else "(430x310)"
+    source = tmp_path / f"15_KS(K)_{label}_1-0_L10_T1_(19554-26383176)_1.pdf"
+    _pdf(source, (320, 450) if mismatch else (314, 434), {"BleedBox": (3, 8, 3, 8)} if mismatch else {})
+    processor = BatchProcessor(tmp_path, tmp_path / "PDF", pdf_resizer=lambda *args: None)
+    order = processor.inspect_order_files([source])
+    assert order.passed  # PDF можно собрать
+    assert order.files[0].needs_resample == mismatch
+    status = completed_order_status(order, OrderArtifacts(pdf_kind="production"))
+    dto = order_check_to_dto(order)
+    if marked and mismatch:
+        assert status == dto["status"] == _inspection_status(order) == "error"
+        assert folder_for_status(status) == "Failed"
+        assert "320.0x450.0 → 314.0x434.0" in dto["errors"][0]
+        assert "BleedBox" in dto["errors"][0]
+    else:
+        assert status != "error"
+        assert not dto["errors"]

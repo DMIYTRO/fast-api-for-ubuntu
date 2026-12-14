@@ -98,7 +98,7 @@ export const decorateOrder = (order, runId) => {
 const decorateOrders = (data, runId) => list(data).map((order) => decorateOrder(order, runId));
 
 // Группы для возврата: заказы одного комплекта Sborka — вместе, главный (position 1) первым;
-// заказ вне комплекта — отдельная группа. Группы идут параллельно, заказы группы — по очереди.
+// заказ вне комплекта — отдельная группа. На каждую группу уходит один запрос.
 export const rejectGroups = (orders) => {
   const groups = new Map();
   orders.forEach((order, index) => {
@@ -109,6 +109,14 @@ export const rejectGroups = (orders) => {
   });
   return [...groups.values()].map((group) => [...group].sort((a, b) => (a.kit?.position ?? 0) - (b.kit?.position ?? 0)));
 };
+
+function returnHeads(orders) {
+  const kits = useKitsStore();
+  return rejectGroups(orders).map(group => {
+    const main = group[0].kit?.main_id;
+    return main ? kits.returnHead(main, group) : group[0];
+  });
+}
 
 export const useChecksStore = defineStore("checks", {
   state: () => ({
@@ -150,21 +158,19 @@ export const useChecksStore = defineStore("checks", {
       });
     },
     // Комплекты Sborka среди выбранных заказов: [{ main_id, size, selected }].
-    // head — заказ, который пойдёт в Sborka первым (как в act: rejectGroups), comment — его комментарий.
+    selectedReturnOrders() {
+      return returnHeads(this.selectedOrders);
+    },
     selectedKits() {
-      const kits = new Map();
+      const counts = new Map();
       for (const order of this.selectedOrders) {
-        const kit = order.kit;
-        if (!kit?.main_id) continue;
-        const entry = kits.get(kit.main_id) || { main_id: kit.main_id, size: kit.size, selected: 0, head: null };
-        entry.selected += 1;
-        if (!entry.head || (kit.position ?? 0) < (entry.head.kit?.position ?? 0)) entry.head = order;
-        kits.set(kit.main_id, entry);
+        const main = order.kit?.main_id;
+        if (main) counts.set(main, (counts.get(main) || 0) + 1);
       }
-      return [...kits.values()].map(({ head, ...entry }) => ({
-        ...entry,
-        head_id: head ? String(head.order_id ?? head.id) : "",
-        comment: head ? this.returnCommentFor(head) : "",
+      return this.selectedReturnOrders.filter(order => order.kit?.main_id).map(order => ({
+        main_id: order.kit.main_id, size: order.kit.size,
+        selected: counts.get(order.kit.main_id), head_id: String(order.order_id ?? order.id),
+        comment: this.returnCommentFor(order),
       }));
     },
     selectedOrders: (state) => state.selected.map((id) => state.selectedOrderSnapshots[id] || state.orders.find((order) => orderIdentity(order) === String(id) || String(order.order_id ?? order.id) === String(id))).filter(Boolean),
@@ -172,7 +178,7 @@ export const useChecksStore = defineStore("checks", {
     // заказов, чьи карточки сейчас не на экране.
     selectedReturnComments() {
       const comments = {};
-      for (const order of this.selectedOrders) {
+      for (const order of this.selectedReturnOrders) {
         const value = this.returnCommentFor(order);
         if (value) comments[orderIdentity(order)] = value;
       }
@@ -181,7 +187,7 @@ export const useChecksStore = defineStore("checks", {
     // Причины из карточки по каждому выбранному заказу — для диалога возврата.
     selectedReturnLines() {
       const lines = {};
-      for (const order of this.selectedOrders) lines[orderIdentity(order)] = this.returnLinesFor(order);
+      for (const order of this.selectedReturnOrders) lines[orderIdentity(order)] = this.returnLinesFor(order);
       return lines;
     },
     printBlockReason() { return this.selectedOrders.filter((order) => !isOrderSendable(order)).map(printBlockMessage).filter(Boolean).join(" ") || "В печать можно отправить только зелёные и жёлтые заказы, а заказы с ошибками — при наличии готового PDF и с подтверждением"; },
@@ -618,26 +624,19 @@ export const useChecksStore = defineStore("checks", {
           conflict_strategy: conflictStrategy,
           confirm_failed_processing: forcedSelected,
         })]
-        : (await Promise.all(rejectGroups(selectedOrders).map(async (group) => {
-          // Заказы одного комплекта — по очереди, главный первым: Sborka возвращает
-          // весь комплект через главный заказ, остальные бэкенд догоняет локально.
-          const groupResponses = [];
-          for (const order of group) {
-            const identity = orderIdentity(order);
-            const orderId = order.aggregate_id ?? order.order_id ?? order.id;
-            groupResponses.push(await api.prepareReject({
-              order_ids: [orderId],
-              run_id,
-              // Диалог возврата передаёт общие причины объектом { selected, custom }.
-              comment: comment && typeof comment === "object"
-                ? combineReturnComment(this.returnCommentFor(order), comment.selected, comment.custom)
-                : [this.returnCommentFor(order), comment].filter(Boolean).join("\n"),
-              ...(this.returnDesign[identity] || this.returnDesign[String(order.order_id ?? order.id)] || { design: true, design_cost: "0" }),
-              conflict_strategy: conflictStrategy,
-            }));
-          }
-          return groupResponses;
-        }))).flat();
+        : await Promise.all(returnHeads(selectedOrders).map(order => {
+          // Сервер сам возвращает остальные части и сообщает результат по каждой.
+          const identity = orderIdentity(order);
+          return api.prepareReject({
+            order_ids: [order.aggregate_id ?? order.order_id ?? order.id],
+            run_id,
+            comment: comment && typeof comment === "object"
+              ? combineReturnComment(this.returnCommentFor(order), comment.selected, comment.custom)
+              : [this.returnCommentFor(order), comment].filter(Boolean).join("\n"),
+            ...(this.returnDesign[identity] || this.returnDesign[String(order.order_id ?? order.id)] || { design: true, design_cost: "0" }),
+            conflict_strategy: conflictStrategy,
+          });
+        }));
       const result = responses.flatMap((response) => list(response));
       if (isPrint) this.lastPrintSummary = responses[0]?.print_summary || null;
       const resultIdentity = (item) => {
