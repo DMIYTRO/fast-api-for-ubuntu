@@ -35,6 +35,7 @@ const labels = { queued: "В очереди", running: "Проверка идё�
       <span v-if="connection === 'reconnecting'" class="connection">Восстанавливаем соединение…</span>
     </div>
     <div class="header-actions">
+      <RouterLink class="button ghost small files-link" to="/files">Файлы</RouterLink>
       <RouterLink class="button ghost small" to="/history">История</RouterLink>
       <button v-if="showFetch" class="button ghost small order-fetch-button" type="button" :class="{ 'order-fetch-button-warning': fetchWarning }" :disabled="fetchBusy" :aria-busy="fetchBusy" :title="fetchWarning || 'Получить файлы в рабочую папку и запустить проверку'" @click="$emit('fetch-orders')">Получить заказ</button>
       <span v-if="showAutoFetch && autoFetchOn && autoFetchLabel" class="auto-fetch-status" role="status" :title="autoFetchLabel">{{ autoFetchLabel }}</span>

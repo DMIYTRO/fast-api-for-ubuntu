@@ -38,6 +38,8 @@ export const api = {
   session: () => request("/api/auth/session"),
   config: () => request("/api/config"),
   folders: (path = "") => request(`/api/folders?path=${encodeURIComponent(path)}`),
+  explore: (path = "") => request(`/api/files-explorer?path=${encodeURIComponent(path)}`),
+  deleteFiles: (paths) => request("/api/files-explorer/delete", { method: "POST", body: JSON.stringify({ paths }) }),
   runs: () => request("/api/checks"),
   run: (id, params = {}) => request(`/api/checks/${encodeURIComponent(id)}?${new URLSearchParams(params)}`),
   orders: (id, params = {}) => request(`/api/checks/${encodeURIComponent(id)}/orders?${new URLSearchParams(params)}`),

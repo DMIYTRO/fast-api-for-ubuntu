@@ -480,6 +480,11 @@ class RunCoordinator:
         """Id of the run currently owning the worker; no aggregate load."""
         return self._active_run_id
 
+    def is_busy(self) -> bool:
+        """Идёт или стоит в очереди проверка: её файлы во входной папке трогать нельзя."""
+        with self._lock:
+            return bool(self._active_run_id or self._pending_runs or self._pending_resumes)
+
     def has_unsettled_run(self) -> bool:
         """Есть ли проверка, которая ещё идёт, стоит в очереди или ждёт решения оператора.
 

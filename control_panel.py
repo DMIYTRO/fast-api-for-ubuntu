@@ -35,6 +35,7 @@ from core.tool_runner import run_command
 from server.auth import AuthService, create_auth_router, require_session
 from server.callas_fix_routes import create_callas_fix_router
 from server.customer_preview_routes import create_customer_preview_router
+from server.file_explorer_routes import create_file_explorer_router
 from server.fold_routes import create_fold_router
 from server.kit_routes import create_kit_router, resolve_kit_groups
 from server.source_archive_routes import create_source_archive_router
@@ -1566,6 +1567,13 @@ def create_app(
         return _json_error(422, "validation_error", "Проверьте заполненные поля.")
 
     application.include_router(create_auth_router(settings, auth_service))
+    application.include_router(
+        create_file_explorer_router(
+            protected=protected,
+            strict_dirs=settings.strict_source_dirs,
+            is_busy=coordinator.is_busy,
+        )
+    )
     application.include_router(
         create_callas_fix_router(protected=protected, resolve_order=_callas_fix_order)
     )

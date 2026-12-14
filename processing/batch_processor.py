@@ -83,7 +83,7 @@ AUTO_BLEED_ORDER_WINDOW = 4
 
 #: Папки результатов под входной папкой: не могут быть папкой исходников (``strict_source_dirs``).
 RESERVED_FOLDER_NAMES = frozenset(
-    name.casefold() for name in ("PDF", "Previews", "Troubles", "Processed", "output_report", "Cancelled")
+    name.casefold() for name in ("PDF", "Previews", "Troubles", "Processed", "output_report", "Cancelled", "Deleted")
 )
 #: Предупреждение: несведённая прозрачность TIFF сведена на белый фон (заказ 26264275).
 TRANSPARENCY_FLATTENED_MESSAGE = (
