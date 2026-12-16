@@ -59,6 +59,7 @@ from services import (
     RunNotFoundError,
     BatchProcessorAdapter,
 )
+from services.history_previews import envelope_order_extras, history_preview_entries, order_preview_paths
 from services.auto_fetch import AutoFetchService
 from services.input_folder_state import count_source_files
 from services.fetch_source_probe import SourceProbe
@@ -617,6 +618,20 @@ def _safe_rework_history_preview_path(
         return None
     collages = preview_variants(root / "Previews" / "Return" / f"{preview_id}_return-preview")
     return _safe_history_preview_path(root_path, str(collages[0]) if collages else None)
+
+
+def _history_preview_entries(
+    order: OrderResult, run_extras: dict[str, dict[str, Any]]
+) -> list[tuple[str | None, str | None]]:
+    """Preview entries of a history order; ``run_extras`` caches envelopes per run."""
+    extras = run_extras.get(order.run_id)
+    if extras is None:
+        extras = envelope_order_extras(order.run.options_json)
+        run_extras[order.run_id] = extras
+    return history_preview_entries(
+        [(file.side, file.preview_path) for file in order.files],
+        order_preview_paths(extras, order.order_id, order.customer_id),
+    )
 
 
 def _history_custom_preview_id(order: OrderResult, collision: bool) -> str:
@@ -2330,9 +2345,11 @@ def create_app(
                 for item in actions if item.action == "reject"
             })
             items = []
+            run_extras: dict[str, dict[str, Any]] = {}
             for item in actions:
                 order = item.order_result
                 previews = []
+                entries = _history_preview_entries(order, run_extras)
                 collision = (order.run_id, order.order_id) in collisions
                 rework_preview = (
                     _safe_rework_history_preview_path(
@@ -2344,7 +2361,7 @@ def create_app(
                     else None
                 )
                 if rework_preview is not None:
-                    index = len(order.files)
+                    index = len(entries)
                     preview_url = f"/api/order-history/{item.id}/previews/{index}"
                     previews.append(
                         {
@@ -2353,16 +2370,14 @@ def create_app(
                         }
                     )
                 else:
-                    for index, file in enumerate(order.files):
-                        source = _safe_history_preview_path(
-                            order.run.input_path, file.preview_path
-                        )
+                    for index, (side, path) in enumerate(entries):
+                        source = _safe_history_preview_path(order.run.input_path, path)
                         if source is None:
                             continue
                         preview_url = f"/api/order-history/{item.id}/previews/{index}"
                         previews.append(
                             {
-                                "side": file.side,
+                                "side": side,
                                 "url": preview_url,
                             }
                         )
@@ -2398,8 +2413,8 @@ def create_app(
             if action is None:
                 raise APIError(404, "history_not_found", "Запись истории не найдена.")
             order = action.order_result
-            files = list(order.files)
-            if file_index == len(files) and action.action == "reject":
+            entries = _history_preview_entries(order, {})
+            if file_index == len(entries) and action.action == "reject":
                 root_path = order.run.input_path
                 order_key = (order.run_id, order.order_id)
                 collision = bool(_history_preview_collisions(session, {order_key}))
@@ -2419,10 +2434,10 @@ def create_app(
                     )
                     if target is not None:
                         return FileResponse(target)
-            if file_index < 0 or file_index >= len(files):
+            if file_index < 0 or file_index >= len(entries):
                 raise APIError(404, "preview_not_found", "Превью не найдено.")
             target = _safe_history_preview_path(
-                action.order_result.run.input_path, files[file_index].preview_path
+                action.order_result.run.input_path, entries[file_index][1]
             )
             if target is None:
                 raise APIError(404, "preview_not_found", "Превью не найдено.")
