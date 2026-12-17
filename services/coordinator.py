@@ -13,9 +13,10 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Iterable, Protocol
+from typing import Any, Callable, Iterable, Mapping, Protocol
 from uuid import uuid4
 
+from processing.batch_processor import CANCELLED_ORDER_MESSAGE
 from processing.models import OrderCheck
 from processing.side_rotation import side_rotation_message
 
@@ -1401,6 +1402,10 @@ class RunCoordinator:
                         },
                         update_counts=False,
                     )
+                    if order.sborka_cancelled is not None:
+                        self._cancel_waiting_in_other_runs_locked(
+                            run_id, order.order_id, order.sborka_cancelled
+                        )
                     self._changed.notify_all()
 
                 pending_files = context.adapter.pending_files(order)
@@ -1944,6 +1949,60 @@ class RunCoordinator:
                 )
             self._schedule_next_locked()
         self._changed.notify_all()
+
+    def _cancel_waiting_in_other_runs_locked(
+        self, source_run_id: str, order_id: str, cancel_info: Mapping[str, Any]
+    ) -> None:
+        """Заказ отменён клиентом: он больше не ждёт решения по коррекции в старых проверках.
+
+        Новая проверка видит отмену в Sborka и удаляет исходники, но её итог записан только
+        в ней самой. Заказ того же номера, ждавший «Применить»/«Отклонить» в другом
+        запуске (run 798b89a8, заказы 26410647–49, 2026-12-17), так и оставался
+        ``waiting_confirmation``: запуск не закрывался, таймер «Получить заказ» стоял
+        (``has_unsettled_run``). Здесь такие заказы получают ``cancelled``, а запуск,
+        где ждать больше нечего, завершается. Уже отправленные в печать или на доработку
+        заказы не трогаются.
+        """
+        number = str(order_id)
+        for other_id, other in list(self._contexts.items()):
+            run = other.run
+            if other_id == source_run_id or run.get("status") != "waiting_confirmation":
+                continue
+            changed = False
+            for key, stored in list((run.get("orders") or {}).items()):
+                if stored.get("status") != "waiting_confirmation":
+                    continue
+                if str(stored.get("order_id") or "") != number:
+                    continue
+                updated = deepcopy(stored)
+                updated["status"] = OrderStatus.CANCELLED.value
+                updated["passed"] = False
+                updated["sborka_cancelled"] = dict(cancel_info)
+                updated["errors"] = [*(updated.get("errors") or []), CANCELLED_ORDER_MESSAGE]
+                try:
+                    self._commit_order_locked(
+                        run, key, updated, "order.cancelled",
+                        lambda dto, key=key: {
+                            "aggregate_id": dto.get("aggregate_id") or key,
+                            "order_id": dto.get("order_id") or number,
+                            "customer_id": dto.get("customer_id"),
+                            "status": OrderStatus.CANCELLED.value,
+                            "order": dto,
+                        },
+                        envelope=ENVELOPE_PATCH,
+                    )
+                except Exception:  # noqa: BLE001 — чужой запуск не должен ломать текущий
+                    logger.exception(
+                        "scheduler.cancel_waiting_failed run_id=%s order_id=%s", other_id, number
+                    )
+                    continue
+                changed = True
+                logger.info(
+                    "scheduler.cancel_waiting run_id=%s order_id=%s source_run_id=%s",
+                    other_id, number, source_run_id,
+                )
+            if changed:
+                self._settle_run_locked(run)
 
     def _cancel_remaining(self, run_id: str) -> None:
         with self._lock:

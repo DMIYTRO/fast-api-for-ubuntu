@@ -272,6 +272,40 @@ class RunCoordinatorTests(unittest.TestCase):
         self.assertEqual(completed["orders"]["printed"]["status"], "accepted_for_print")
         self.assertEqual(completed["orders"]["returned"]["status"], "returned_for_rework")
 
+    def test_later_check_cancelling_a_waiting_order_closes_the_old_run(self):
+        # Run 798b89a8 (2026-12-17): заказы 26410647–49 ждали «Применить», потом клиент
+        # их отменил; новая проверка удалила исходники, но старый запуск остался
+        # waiting_confirmation и таймер «Получить заказ» стоял (blocker=run).
+        self.adapters["old"] = FakeAdapter(
+            [make_order("waits", waiting=True), make_order("other", waiting=True), make_order("ready")]
+        )
+        old_id = self.submit("old")["id"]
+        self.coordinator.wait_for(old_id, {"waiting_confirmation"}, timeout=2)
+        self.assertTrue(self.coordinator.has_unsettled_run())
+
+        cancelled = make_order("waits")
+        cancelled.sborka_cancelled = {"sborka_status": "14"}
+        self.adapters["new"] = FakeAdapter([cancelled])
+        self.submit("new")
+        self.coordinator.wait_for(old_id, {"waiting_confirmation"}, timeout=2)
+        time.sleep(0.3)
+
+        old = self.coordinator.get_run(old_id)
+        self.assertEqual(old["orders"]["waits"]["status"], "cancelled")
+        self.assertEqual(old["orders"]["other"]["status"], "waiting_confirmation")
+        self.assertEqual(old["status"], "waiting_confirmation")
+
+        # Последний ждущий заказ тоже отменён: запуск закрывается.
+        cancelled_other = make_order("other")
+        cancelled_other.sborka_cancelled = {"sborka_status": "14"}
+        self.adapters["new2"] = FakeAdapter([cancelled_other])
+        new2_id = self.submit("new2")["id"]
+        old = self.coordinator.wait_for(old_id, {"completed"}, timeout=3)
+        self.coordinator.wait_for(new2_id, {"completed"}, timeout=3)
+        self.assertEqual(old["orders"]["other"]["status"], "cancelled")
+        self.assertEqual(old["orders"]["ready"]["status"], "passed")
+        self.assertFalse(self.coordinator.has_unsettled_run())
+
     def test_returning_waiting_orders_completes_the_run(self):
         # Комплект 26321285 (03.12): заказы, ждущие решения по коррекции, вернули
         # на доработку без «Применить»/«Отклонить» — проверка должна завершиться.
