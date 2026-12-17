@@ -288,6 +288,10 @@ class Settings:
     # (https://sborka.ua/preview/<filename>-preview.png, services/customer_preview.py).
     sborka_customer_preview_enabled: bool = True
     sborka_customer_preview_max_concurrent: int = 3
+    # Перед «В печать»/«Вернуть» статус заказа в Sborka читается из orderinfo: запрос
+    # уходит, только если статус в этом списке (services/sborka_status_guard.py).
+    sborka_status_guard_enabled: bool = True
+    sborka_status_guard_allowed: frozenset[str] = frozenset({"1"})
     pitstop_enabled: bool = False
     pitstop_host: str = ""
     pitstop_port: int = 22
@@ -549,6 +553,12 @@ class Settings:
             ),
             sborka_customer_preview_max_concurrent=_env_int(
                 "IMAGE_MAGIC_SBORKA_CUSTOMER_PREVIEW_MAX_CONCURRENT", 3, minimum=1, maximum=16
+            ),
+            sborka_status_guard_enabled=_env_bool(
+                "IMAGE_MAGIC_SBORKA_STATUS_GUARD_ENABLED", True
+            ),
+            sborka_status_guard_allowed=_env_csv_set(
+                "IMAGE_MAGIC_SBORKA_STATUS_GUARD_ALLOWED", "1"
             ),
             pitstop_enabled=_env_bool("IMAGE_MAGIC_PITSTOP_ENABLED", False),
             pitstop_host=os.environ.get("IMAGE_MAGIC_PITSTOP_HOST", "").strip(),

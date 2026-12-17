@@ -29,7 +29,8 @@ from server.models import OrderAction, OrderResult, PdfRevision
 
 from .coordinator import RunCoordinator
 from .domain import validate_operator_transition
-from .order_kits import KitResolver, run_orders
+from .order_kits import KitResolver, candidate_main_ids, run_orders
+from .sborka_status_guard import SborkaStatusGuard, StatusCheck, kit_member_refusal
 from .file_lifecycle import FileConflictError, FileLifecycle, FileLifecycleError
 from .callas_fix import read_state_for_run as read_callas_fix_state_for_run
 from .check_policy import PolicySettings, apply_check_policy, stored_order_policy
@@ -140,7 +141,11 @@ class OrderWorkflowService:
         # сборка ~10 с (callas, PitStop, превью); по одному 88 заказов комплекта шли 15 мин
         # (запуск 5beedd75, 27.11). PitStop сам ограничен своим общим шлюзом.
         print_build_workers: int = 8,
+        # Проверка статуса заказа в Sborka перед toprepress/touser
+        # (services/sborka_status_guard.py); None — не проверять (тесты, без Sborka).
+        sborka_status_guard: SborkaStatusGuard | None = None,
     ) -> None:
+        self.sborka_status_guard = sborka_status_guard
         self.forced_print_builder = forced_print_builder
         self.print_build_workers = max(1, int(print_build_workers))
         # Политика проверки для заказов без записанной политики (services/check_policy.py);
@@ -1453,6 +1458,17 @@ class OrderWorkflowService:
             (action == "print" and self.prepress_sender is not None)
             or (action == "reject" and self.rework_sender is not None)
         )
+        # Заказ, который Sborka уже приняла в препресс, напечатала, отправила или вернула,
+        # не отправляется снова: повторный запрос сменил бы ему статус. Проверка — до
+        # пакетной отправки и до сборок итоговых PDF.
+        sborka_refusals = (
+            self._sborka_status_refusals(
+                action, resolved_orders,
+                kit_print=kit_print, kit_local=kit_local, kit_send_as=kit_send_as,
+            )
+            if sends_to_external_service
+            else {}
+        )
         if (
             action == "print"
             and self.prepress_sender is not None
@@ -1466,6 +1482,7 @@ class OrderWorkflowService:
                 str(order.get("order_id") or order.get("id") or order_ref)
                 for order_ref, _run, order in resolved_orders
                 if order_ref not in kit_print
+                and order_ref not in sborka_refusals
                 and self._batch_print_eligible(order, command, run_id=str(_run["id"]))
             ]
             if len(eligible_external_ids) > 1:
@@ -1473,7 +1490,12 @@ class OrderWorkflowService:
                     eligible_external_ids, None
                 )
                 batch_order_ids = set(eligible_external_ids)
-        build_skip = ambiguous_external_refs if sends_to_external_service else set()
+        build_skip = set(ambiguous_external_refs) if sends_to_external_service else set()
+        build_skip.update(
+            (str(run.get("id") or ""), str(order.get("aggregate_id") or order_ref))
+            for order_ref, run, order in resolved_orders
+            if order_ref in sborka_refusals
+        )
         with (
             self._parallel_print_builds(
                 resolved_orders if action == "print" else [], command, build_skip
@@ -1522,6 +1544,27 @@ class OrderWorkflowService:
                     continue
                 order_status = order.get("status")
                 print_kit = kit_print.get(order_ref)
+                sborka_refusal = sborka_refusals.get(order_ref)
+                if (
+                    sborka_refusal is None
+                    and print_kit is not None
+                    and not print_kit.confirmed
+                    and print_kit.sender_ref in sborka_refusals
+                    and order_status != "accepted_for_print"
+                ):
+                    # Главный заказ комплекта не отправлен из-за статуса в Sborka.
+                    sborka_refusal = kit_member_refusal(
+                        action, order_id, sborka_refusals[print_kit.sender_ref],
+                        print_kit.main_id, self.sborka_status_guard.allowed_statuses,
+                    )
+                if sborka_refusal is not None:
+                    logger.warning(
+                        "order.sborka_status_refused action=%s run_id=%s order_id=%s sborka_status=%s code=%s",
+                        action, run.get("id"), order_id,
+                        sborka_refusal.get("sborka_status"), sborka_refusal.get("code"),
+                    )
+                    add_result({**sborka_refusal, "order_id": order_id})
+                    continue
                 if (
                     print_kit is not None
                     and not print_kit.confirmed
@@ -2214,6 +2257,49 @@ class OrderWorkflowService:
                         prebuilt_build[2].exception()  # заказ занят, пока идёт его сборка
                     self._release_action(stored.id)
         return {"items": [item for _position, item in sorted(results, key=lambda pair: pair[0])]}
+
+    def _sborka_status_refusals(
+        self,
+        action: str,
+        resolved_orders: list[tuple[str, dict[str, Any], dict[str, Any]]],
+        *,
+        kit_print: Mapping[str, _KitPrintStatus],
+        kit_local: Mapping[str, str],
+        kit_send_as: Mapping[str, str],
+    ) -> dict[str, dict[str, Any]]:
+        """``{order_ref: отказ}`` — заказы, чей статус в Sborka не допускает запроса.
+
+        Проверяются только заказы, по которым этот запрос пойдёт в Sborka: не уже
+        проведённые у нас (идемпотентный повтор), не подзаказы комплекта, который
+        проводит главный заказ, и не возвращаемые локально вместе с комплектом.
+        """
+        guard = self.sborka_status_guard
+        if guard is None:
+            return {}
+        expected = self._terminal_status_for_action(action)
+        checks: list[StatusCheck] = []
+        for order_ref, _run, order in resolved_orders:
+            order_id = str(order.get("order_id") or order.get("id") or order_ref)
+            if order.get("status") == expected:
+                continue
+            lookup = set(candidate_main_ids(order))
+            stored_kit = order.get("kit")
+            if isinstance(stored_kit, Mapping) and stored_kit.get("main_id"):
+                lookup.add(str(stored_kit["main_id"]))
+            if action == "print":
+                print_kit = kit_print.get(order_ref)
+                if print_kit is not None:
+                    if print_kit.confirmed or order_ref != print_kit.sender_ref:
+                        continue
+                    lookup.add(print_kit.main_id)
+            else:
+                if order_id in kit_local:
+                    continue
+                if order_id in kit_send_as:
+                    lookup.add(str(kit_send_as[order_id]))
+            lookup.discard(order_id)
+            checks.append(StatusCheck(order_ref, order_id, tuple(sorted(lookup))))
+        return guard.refusals(action, checks)
 
     def _record_forced_print(
         self,

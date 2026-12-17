@@ -74,6 +74,7 @@ from services.pitstop import (
     SSHTransport,
 )
 from services.order_kits import KitResolver
+from services.sborka_status_guard import SborkaStatusGuard
 from services.order_journal_loader import OrderJournalLoader, OrderJournalNotFound
 from services.order_action_result import stored_action_result
 from services.sborka_integration import (
@@ -1206,6 +1207,18 @@ def _forced_print_builder(adapter_factory):
     return build
 
 
+def _sborka_status_guard(settings: Settings) -> SborkaStatusGuard | None:
+    """Проверка статуса Sborka перед «В печать»/«Вернуть» (services/sborka_status_guard.py)."""
+    if not (settings.sborka_enabled and settings.sborka_status_guard_enabled):
+        return None
+    fetcher = build_order_info_fetcher(
+        settings.sborka_api_dir, timeout=settings.sborka_timeout_seconds
+    )
+    if fetcher is None:
+        return None
+    return SborkaStatusGuard(fetcher, allowed_statuses=settings.sborka_status_guard_allowed)
+
+
 def _customer_preview_fetcher(settings: Settings):
     """Фоновое скачивание схем постпечатки заказчика (services/customer_preview.py)."""
     if not (settings.sborka_enabled and settings.sborka_customer_preview_enabled):
@@ -1470,6 +1483,7 @@ def create_app(
             if settings.sborka_enabled
             else None
         ),
+        sborka_status_guard=_sborka_status_guard(settings),
     )
     workflow = application.state.order_workflow
     application.state.fold_layout_service = FoldLayoutService(
