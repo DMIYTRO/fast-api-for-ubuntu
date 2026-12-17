@@ -157,6 +157,11 @@ export const useChecksStore = defineStore("checks", {
         return filterOk && (!query || text.includes(query));
       });
     },
+    // «Выбрать все»: только одиночные заказы. Заказ комплекта выбирается своим чекбоксом
+    // или карточкой комплекта: массовый выбор тянул за собой предупреждения о комплекте.
+    selectAllOrders() {
+      return this.filteredOrders.filter((order) => !order.kit?.main_id);
+    },
     // Комплекты Sborka среди выбранных заказов: [{ main_id, size, selected }].
     selectedReturnOrders() {
       return returnHeads(this.selectedOrders);
@@ -518,14 +523,14 @@ export const useChecksStore = defineStore("checks", {
       }
     },
     toggleAllFiltered() {
-      const ids = this.filteredOrders.map((order) => orderIdentity(order));
+      const ids = this.selectAllOrders.map((order) => orderIdentity(order));
       const allSelected = ids.length > 0 && ids.every((id) => this.selected.includes(id));
       if (allSelected) {
         this.selected = this.selected.filter((id) => !ids.includes(id));
         ids.forEach((id) => delete this.selectedOrderSnapshots[id]);
       } else {
         this.selected = [...new Set([...this.selected, ...ids])];
-        this.filteredOrders.forEach((order) => {
+        this.selectAllOrders.forEach((order) => {
           const id = orderIdentity(order);
           this.selectedOrderSnapshots[id] = order;
         });

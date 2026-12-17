@@ -567,6 +567,18 @@ describe("checks store", () => {
     expect(store.selected).toEqual([]);
   });
 
+  it("select all skips orders of Sborka kits", () => {
+    const store = useChecksStore();
+    store.orders = [
+      { order_id: "100", status: "passed", passed: true },
+      { order_id: "200", status: "passed", passed: true, kit: { main_id: "150", size: 3 } },
+    ];
+    store.setFilter("passed");
+
+    store.toggleAllFiltered();
+    expect(store.selected).toEqual([orderIdentity(store.orders[0])]);
+  });
+
   it("clears the selection when the status tab changes, but not on the same tab", () => {
     const store = useChecksStore();
     store.filter = "all";
