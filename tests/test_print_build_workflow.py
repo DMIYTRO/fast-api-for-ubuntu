@@ -20,7 +20,7 @@ from sqlalchemy import select
 from server.models import OrderAction, PdfRevision
 from services.pitstop import PitStopSeverity
 import tests.test_forced_print_workflow as forced
-from tests.test_forced_print_workflow import GOOD_A, LOW, MM, FakePitStop, make_pdf
+from tests.test_forced_print_workflow import GOOD_A, GOOD_B, LOW, MM, FakePitStop, make_pdf
 from tests.test_pitstop_fix_baseline_workflow import check_result, report
 
 SIZE = "22_NP(P)_Bezlam_150_mel_(160x160)_4-0_L25_T50_(36201-26252243)_falc1-face.pdf"
@@ -338,6 +338,65 @@ class PrintBuildWorkflowTests(forced.ForcedPrintWorkflowTests):
         self.assertEqual({item["status"] for item in items}, {"prepared"}, items)
         self.assertEqual(sorted(map(str, self.sent)), ["26252239", "26252240", "26252244"])
         self.assertEqual(self.workflow._action_locks, {})
+
+    # Запуск 798b89a8 (17.12): более новая проверка тех же файлов перезаписала PDF, и печать
+    # комплекта 26410545 перепроверяла их PitStop по одному — 50 заказов за 4 мин.
+    def test_bulk_print_rechecks_changed_pdfs_in_parallel(self):
+        import threading
+
+        make_pdf(self.root / GOOD_A, dpi=None)
+        make_pdf(self.root / GOOD_B, dpi=None)
+        run_id = self.make_run()
+        orders = self.orders(run_id)
+        for order_id in ("26252240", "26252241"):
+            self.assertEqual((orders[order_id]["status"], orders[order_id]["pdf_kind"]),
+                             ("passed", "production"), orders[order_id])
+            make_pdf(Path(orders[order_id]["pdf_path"]), dpi=300)  # PDF другой проверки
+
+        barrier = threading.Barrier(2, timeout=10)
+        original = self.workflow.recheck_pdf_revision
+        threads: list[str] = []
+
+        def recheck(*args, **kwargs):
+            threads.append(threading.current_thread().name)
+            barrier.wait()  # по одному вторая перепроверка не начнётся, и первая упадёт
+            return original(*args, **kwargs)
+
+        self.workflow.recheck_pdf_revision = recheck
+        items = self.print_orders(run_id, "26252240", "26252241", confirm=False)
+
+        self.assertEqual({key: item["status"] for key, item in items.items()},
+                         {"26252240": "prepared", "26252241": "prepared"}, items)
+        self.assertEqual(len(threads), 2)
+        self.assertTrue(all(name.startswith("image-magic-print-build") for name in threads), threads)
+        orders = self.orders(run_id)
+        for order_id in items:
+            self.assertEqual((orders[order_id]["status"], orders[order_id]["current_pdf_revision"]),
+                             ("accepted_for_print", 2))
+        self.assertEqual(sorted(map(str, self.sent)), ["['26252240', '26252241']"])
+        self.assertEqual(self.workflow._action_locks, {})
+
+    def test_unchanged_pdfs_are_not_rechecked(self):
+        make_pdf(self.root / GOOD_A, dpi=None)
+        make_pdf(self.root / GOOD_B, dpi=None)
+        run_id = self.make_run()
+        changed = Path(self.orders(run_id)["26252241"]["pdf_path"])
+        make_pdf(changed, dpi=300)
+        calls: list[str] = []
+        original = self.workflow.recheck_pdf_revision
+
+        def recheck(run, order, *args, **kwargs):
+            calls.append(order["order_id"])
+            return original(run, order, *args, **kwargs)
+
+        self.workflow.recheck_pdf_revision = recheck
+        items = self.print_orders(run_id, "26252240", "26252241", confirm=False)
+
+        self.assertEqual({item["status"] for item in items.values()}, {"prepared"}, items)
+        self.assertEqual(calls, ["26252241"])  # одна перепроверка — в цикле, без пула
+        orders = self.orders(run_id)
+        self.assertEqual(orders["26252240"]["current_pdf_revision"], 1)
+        self.assertEqual(orders["26252241"]["current_pdf_revision"], 2)
 
     def test_single_order_builds_without_a_pool(self):
         make_rgb_pdf(self.root / LOW, dpi=200)

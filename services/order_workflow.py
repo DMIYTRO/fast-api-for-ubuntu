@@ -525,18 +525,59 @@ class OrderWorkflowService:
                 stored = legacy_candidates[0]
         return stored
 
+    def _print_pdf_changed(
+        self,
+        run: dict[str, Any],
+        order: dict[str, Any],
+        command: OrderActionCommand,
+        sha_cache: dict[tuple[str, int, int], str],
+    ) -> bool:
+        """PDF заказа уже не тот, что проверен (печать его перепроверит), и заказ уйдёт в печать
+        без сборки: зелёный/жёлтый с готовым итоговым PDF или красный под подтверждение
+        оператора (те же условия, что в ``_prepare``)."""
+        pdf_path = order.get("pdf_path")
+        expected = order.get("current_pdf_sha256")
+        if not pdf_path or not expected:
+            return False
+        status = order.get("status")
+        fix_state = read_callas_fix_state_for_run(pdf_path, run["id"])
+        blockers = print_blockers(order, fix_state)
+        if any(item["kind"] == "approval" for item in blockers):
+            return False
+        if status in {"passed", "warning"}:
+            if not pitstop_ready(order) or order.get("pdf_kind") == "diagnostic":
+                return False
+        elif status == "error":
+            if not (
+                command.confirm_failed_processing
+                and print_mode(blockers) == "forced"
+                and not is_forced_build(blockers)
+            ):
+                return False
+        else:
+            return False
+        path = Path(str(pdf_path))
+        return path.is_file() and _cached_sha256(path, sha_cache) != expected
+
     def _start_print_builds(
         self,
         resolved_orders: list[tuple[str, dict[str, Any], dict[str, Any]]],
         command: OrderActionCommand,
         skip: set[tuple[str, str]],
+        sha_cache: dict[tuple[str, int, int], str] | None = None,
     ) -> tuple[dict[tuple[str, str], tuple[int, str, Future]], ThreadPoolExecutor | None]:
         """Запустить сборки итоговых PDF пакета параллельно, заранее заняв заказы.
 
         Возвращает ``{(run_id, aggregate_id): (order_result_id, build_key, future)}``.
         Занятый здесь заказ освобождает ``_prepare`` (как и занятый им самим). Один заказ
         собирается в основном цикле, как раньше: параллелить нечего.
+
+        Туда же идут перепроверки изменившегося PDF (``PDF_RECHECK``: новая ревизия с
+        PitStop, как в цикле): PDF заказов, ждущих решения, перезаписывает более новая
+        проверка тех же файлов, и печать из старой проверки перепроверяла их по одной,
+        ~5 с на заказ (комплект 26410545 из 50 заказов, запуск 798b89a8, 17.12 — 4 мин).
         """
+        sha_cache = {} if sha_cache is None else sha_cache
         candidates = []
         for order_ref, run, order in resolved_orders:
             aggregate_id = str(order.get("aggregate_id") or order_ref)
@@ -544,6 +585,8 @@ class OrderWorkflowService:
             if key in skip or self._order_in_progress(key[0], aggregate_id):
                 continue
             build_key = self._print_build_key(run, order, command)
+            if build_key is None and self._print_pdf_changed(run, order, command, sha_cache):
+                build_key = PDF_RECHECK
             if build_key is not None:
                 candidates.append((key, run, order, build_key))
         if len(candidates) < 2 or self.print_build_workers < 2:
@@ -577,16 +620,21 @@ class OrderWorkflowService:
         )
         builds: dict[tuple[str, str], tuple[int, str, Future]] = {}
         for key, stored_id, run, order, build_key in claimed:
-            builds[key] = (
-                stored_id,
-                build_key,
+            future = (
                 executor.submit(
+                    self.recheck_pdf_revision, run, deepcopy(order), Path(str(order["pdf_path"]))
+                )
+                if build_key == PDF_RECHECK
+                else executor.submit(
                     self._forced_print_build, run, deepcopy(order), created_by_action=build_key
-                ),
+                )
             )
+            builds[key] = (stored_id, build_key, future)
         logger.info(
-            "order.print_build.batch orders=%s workers=%s",
-            len(builds), min(self.print_build_workers, len(claimed)),
+            "order.print_build.batch orders=%s rechecks=%s workers=%s",
+            len(builds),
+            sum(1 for _id, build_key, _future in builds.values() if build_key == PDF_RECHECK),
+            min(self.print_build_workers, len(claimed)),
         )
         return builds, executor
 
@@ -649,9 +697,10 @@ class OrderWorkflowService:
         resolved_orders: list[tuple[str, dict[str, Any], dict[str, Any]]],
         command: OrderActionCommand,
         skip: set[tuple[str, str]],
+        sha_cache: dict[tuple[str, int, int], str] | None = None,
     ):
         """Сборки пакета на время ``_prepare``; не взятые циклом — дождаться и освободить."""
-        builds, executor = self._start_print_builds(resolved_orders, command, skip)
+        builds, executor = self._start_print_builds(resolved_orders, command, skip, sha_cache)
         try:
             yield builds
         finally:
@@ -1496,9 +1545,11 @@ class OrderWorkflowService:
             for order_ref, run, order in resolved_orders
             if order_ref in sborka_refusals
         )
+        # SHA-256 PDF заказов: считается один раз на запрос (оценка перепроверок и цикл).
+        sha_cache: dict[tuple[str, int, int], str] = {}
         with (
             self._parallel_print_builds(
-                resolved_orders if action == "print" else [], command, build_skip
+                resolved_orders if action == "print" else [], command, build_skip, sha_cache
             ) as parallel_builds,
             self.session_factory() as session,
         ):
@@ -1701,8 +1752,10 @@ class OrderWorkflowService:
                     add_result({"order_id": order_id, "status": "not_found"})
                     continue
                 prebuilt_build = parallel_builds.pop((str(run.get("id") or ""), aggregate_id), None)
+                prebuilt_recheck = prebuilt_build is not None and prebuilt_build[1] == PDF_RECHECK
                 if prebuilt_build is not None and (
-                    prebuilt_build[0] != stored.id or prebuilt_build[1] != build_key or not builds_pdf
+                    prebuilt_build[0] != stored.id
+                    or (builds_pdf if prebuilt_recheck else (prebuilt_build[1] != build_key or not builds_pdf))
                 ):
                     # Условия разошлись с предварительной оценкой: заказ уже занят этим
                     # запросом, сборка (если была) зарегистрировала ревизию, печати нет.
@@ -1882,8 +1935,16 @@ class OrderWorkflowService:
                         elif action == "print":
                             input_root = Path(run["options"]["input_path"]).resolve()
                             current_pdf = Path(str(order.get("pdf_path") or ""))
-                            if current_pdf.is_file() and order.get("current_pdf_sha256") and hashlib.sha256(current_pdf.read_bytes()).hexdigest() != order["current_pdf_sha256"]:
-                                order, reviewed_pitstop, reviewed_revision, reviewed_sha256 = self.recheck_pdf_revision(run, order, current_pdf)
+                            if prebuilt_recheck or (
+                                current_pdf.is_file()
+                                and order.get("current_pdf_sha256")
+                                and _cached_sha256(current_pdf, sha_cache) != order["current_pdf_sha256"]
+                            ):
+                                order, reviewed_pitstop, reviewed_revision, reviewed_sha256 = (
+                                    prebuilt_build[2].result()  # перепроверка шла параллельно
+                                    if prebuilt_recheck
+                                    else self.recheck_pdf_revision(run, order, current_pdf)
+                                )
                                 previous_order = deepcopy(order)
                                 transition_order = order
                                 if order["status"] not in {"passed", "warning"}:
@@ -2436,6 +2497,21 @@ class OrderWorkflowService:
         if suffix:
             return f"{stem} (новый){suffix}"
         return f"{stem} (новый)"
+
+
+#: Ключ параллельной перепроверки изменившегося PDF в ``_start_print_builds``.
+PDF_RECHECK = "pdf_recheck"
+
+
+def _cached_sha256(path: Path, cache: dict[tuple[str, int, int], str]) -> str:
+    """SHA-256 файла; повторно в том же запросе не читается, пока не изменились размер и mtime."""
+    info = path.stat()
+    key = (str(path), info.st_size, info.st_mtime_ns)
+    digest = cache.get(key)
+    if digest is None:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        cache[key] = digest
+    return digest
 
 
 def _has_production_pdf(order: dict[str, Any]) -> bool:
