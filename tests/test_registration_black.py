@@ -186,3 +186,27 @@ def test_registration_alias_only_on_probe(tmp_path, monkeypatch):
     journal = build_order_journal({"files": [{"processing_actions": actions}]})
     assert len(journal["entries"]) == 2
     assert all("Registration" in entry["title"] for entry in journal["entries"])
+
+
+def test_diagnostic_pdf_transfers_marks(tmp_path, monkeypatch):
+    # Заказ 26406098: ошибка размера → PDF «как есть», метки All всё равно переводятся в K.
+    from processing.batch_processor import BatchProcessor
+    from processing.models import FileCheck, OrderCheck, ParsedFilename
+    from tests.fake_callas import FakeCallasMerger
+
+    source = tmp_path / "face.pdf"
+    artwork(source)
+    original = source.read_bytes()
+    item = FileCheck(path=source, parsed=ParsedFilename("1", "5", 4, 3, 4, 0, "face"),
+                     pdf_pages=[object()], page_count=1, errors=["ошибка размера"])
+    monkeypatch.setattr(reg.CallasRgbToCmykConverter, "__call__", reference)
+    processor = BatchProcessor(tmp_path, tmp_path / "PDF", pdf_merger=FakeCallasMerger())
+    processor.callas_client = object()
+    monkeypatch.setattr(processor, "_render_pdf_pages", lambda *args: None)
+
+    path, _ = processor.create_diagnostic_pdf(OrderCheck("5", "1", [item]), tmp_path / "PDF" / "Failed")
+
+    with pdf.open(path) as doc:
+        assert b"0 0 0 1 K" in doc.pages[0].Contents.read_bytes()
+    assert item.processing_actions[0]["status"] == "applied"
+    assert source.read_bytes() == original

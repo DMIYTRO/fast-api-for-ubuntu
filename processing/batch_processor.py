@@ -1822,14 +1822,17 @@ class BatchProcessor:
             prefix=f".{order.order_id}_diag_", dir=output_dir
         ) as temporary_dir:
             page_pdfs: list[str] = []
+            page_sources: list[FileCheck] = []  # файл каждой страницы склеенного PDF
             for page_number, item in enumerate(ordered_files, start=1):
                 try:
                     if _is_pdf_content(item):
                         with pymupdf.open(item.input_path) as document:
                             if document.page_count == 0:
                                 raise ValueError("в PDF нет страниц")
+                            page_count = document.page_count
                         if str(item.input_path) not in page_pdfs:
                             page_pdfs.append(str(item.input_path))
+                            page_sources.extend([item] * page_count)
                         continue
                     if item.dpi_x and item.dpi_y:
                         dpi_arg: str | float = f"{item.dpi_x}x{item.dpi_y}"
@@ -1852,6 +1855,7 @@ class BatchProcessor:
                         item.tiff_hidden_layer_count = flattened.hidden_layer_count
                         item.tiff_flatten_strategy = flattened.strategy
                     page_pdfs.append(str(page_path))
+                    page_sources.append(item)
                 except Exception as exc:
                     skipped.append(f"{item.path.name}: {exc}")
             if not page_pdfs:
@@ -1859,10 +1863,20 @@ class BatchProcessor:
             combined = Path(temporary_dir) / "combined.pdf"
             with stage_timing.stage("merge"):
                 self._merge_page_pdfs(page_pdfs, combined, order)
+            actions = []
+            if self.callas_client is not None and any(item.pdf_pages for item in page_sources):
+                from services.callas.registration_black import correct_registration
+
+                # Метки All/Registration переводятся в K и в PDF «как есть»: иначе
+                # заказ с другой ошибкой получал ещё и «Spot color All» от PitStop.
+                with stage_timing.stage("registration_black"):
+                    actions = correct_registration(combined, self.callas_client, order.order_id)
             self._render_pdf_pages(combined, Path(temporary_dir) / "validation")
             with stage_timing.stage("prepress_overprint"):
                 self._check_diagnostic_overprint(combined, order)
             combined.replace(output_path)
+            for action in actions:
+                page_sources[action["page"] - 1].processing_actions.append(action)
         note = (
             "в диагностический PDF не вошли: " + "; ".join(skipped) if skipped else None
         )
