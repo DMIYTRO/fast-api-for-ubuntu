@@ -89,6 +89,17 @@ class PureTests(unittest.TestCase):
         self.assertEqual(everything["kits"][2]["status"], "returned_for_rework")
         self.assertIn("36056:301", everything["grouped_order_ids"])
 
+    def test_cards_are_ordered_by_main_id_whatever_the_status(self):
+        def main_ids(first_status):
+            orders = [
+                summary("200", "error"), summary("201", "passed"),
+                summary("100", first_status), summary("101", first_status),
+            ]
+            return [kit["main_id"] for kit in build_kit_groups(orders, KITS)["kits"]]
+
+        self.assertEqual(main_ids("passed"), ["100", "200"])
+        self.assertEqual(main_ids("error"), ["100", "200"])
+
     def test_cancelled_orders_are_not_active(self):
         # Заказ 26331792, 04.12: все заказы комплекта отменены клиентом — головы нет.
         cancelled = [summary("100", "cancelled"), summary("101", "cancelled"), summary("102", "cancelled")]
@@ -111,16 +122,16 @@ class PureTests(unittest.TestCase):
         ]
         members = kit_members(orders, KITS, "100")
         rows = sorted_active_members(members, KITS)
-        self.assertEqual([row["order_id"] for row in rows], ["102", "103", "101", "100"])
+        self.assertEqual([row["order_id"] for row in rows], ["100", "101", "102", "103"])
         self.assertEqual(rows[0], {
-            "aggregate_id": "36056:102", "order_id": "102", "position": 3,
-            "status": "technical_error",
+            "aggregate_id": "36056:100", "order_id": "100", "position": 1,
+            "status": "passed",
         })
         self.assertEqual([row["order_id"] for row in filter_members(rows, "error")], ["102"])
         self.assertEqual([row["order_id"] for row in filter_members(rows, "warning")], ["101"])
         self.assertEqual(KIT_PAGE_FILTERS, {"all", "error", "warning"})
         page, total, pages = page_slice(rows, page=2, page_size=3)
-        self.assertEqual(([row["order_id"] for row in page], total, pages), (["100"], 4, 2))
+        self.assertEqual(([row["order_id"] for row in page], total, pages), (["103"], 4, 2))
         self.assertIsNone(kit_members(orders, KITS, "200"))
 
     def test_kit_return_suggestions_merge_members(self):

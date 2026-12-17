@@ -133,17 +133,17 @@ class KitRoutesTests(unittest.TestCase):
         response = self.client.get(self.url("/kit-groups/1000/orders?page=1&page_size=2"))
         self.assertEqual(response.status_code, 200, response.text)
         body = response.json()
-        self.assertEqual([row["order_id"] for row in body["members"]], ["1001", "1002", "1000"])
+        self.assertEqual([row["order_id"] for row in body["members"]], ["1000", "1001", "1002"])
         self.assertEqual(body["members"][0], {
-            "aggregate_id": "36056:1001", "order_id": "1001", "position": 2,
-            "status": "error",
+            "aggregate_id": "36056:1000", "order_id": "1000", "position": 1,
+            "status": "passed",
         })
-        self.assertEqual([item["order_id"] for item in body["items"]], ["1001", "1002"])
+        self.assertEqual([item["order_id"] for item in body["items"]], ["1000", "1001"])
         self.assertIn("files", body["items"][0])
         self.assertNotIn("review", body["items"][0])
         self.assertEqual((body["page"], body["page_size"], body["total"], body["total_pages"]), (1, 2, 3, 2))
         second = self.client.get(self.url("/kit-groups/1000/orders?page=2&page_size=2")).json()
-        self.assertEqual([item["order_id"] for item in second["items"]], ["1000"])
+        self.assertEqual([item["order_id"] for item in second["items"]], ["1002"])
         warnings = self.client.get(self.url("/kit-groups/1000/orders?filter=warning")).json()
         self.assertEqual([item["order_id"] for item in warnings["items"]], ["1002"])
         self.assertEqual(warnings["total"], 1)

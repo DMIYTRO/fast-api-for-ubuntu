@@ -53,18 +53,6 @@ _BUCKET_RANK = {
 }
 
 
-def member_rank(status: Any) -> int:
-    """Порядок строк комплекта: ошибки → ждут подтверждения → предупреждения → остальные."""
-    bucket = status_bucket(status)
-    if bucket == "error":
-        return 0
-    if bucket == "waiting_confirmation":
-        return 1
-    if bucket == "warning":
-        return 2
-    return 3
-
-
 #: Не «активные» заказы: отданы оператором или отменены клиентом в Sborka (у отменённого
 #: нет карточки — заказ 26331792, 04.12: комплект из трёх отменённых показывался головой).
 INACTIVE_STATUSES = HANDED_OFF_STATUSES | {"cancelled"}
@@ -269,7 +257,7 @@ def build_kit_groups(
     """Сводки комплектов запуска и заказы, ушедшие в их карточки.
 
     Группа — комплект, у которого в запуске ≥ 2 заказов; ``active_only`` убирает
-    комплекты без активных заказов. Порядок: с ошибками, с предупреждениями, по номеру.
+    комплекты без активных заказов. Порядок: по номеру главного заказа.
     ``settled_only`` (идёт проверка): комплект показывается сразу, как только известен
     с ≥ 2 заказами; у сводки ``pending`` — число заказов в обработке, ``status``/``counts``
     — только по обработанным; ``pending_kits`` — комплектов с такими заказами.
@@ -303,11 +291,9 @@ def build_kit_groups(
                 ) if pool else "processing"
         result.append(summary)
 
-    def order_key(summary: dict[str, Any]) -> tuple[int, int, str]:
-        counts = summary["counts"]
-        rank = 0 if counts["error"] else 1 if counts["warning"] else 2
+    def order_key(summary: dict[str, Any]) -> tuple[int, str]:
         main = summary["main_id"]
-        return rank, 0 if main.isdigit() else 1, main.zfill(20)
+        return 0 if main.isdigit() else 1, main.zfill(20)
 
     result.sort(key=order_key)
     groups: dict[str, Any] = {"kits": result, "grouped_order_ids": grouped_ids}
@@ -342,7 +328,7 @@ def sorted_active_members(
         for order in members
         if is_active(order)
     ]
-    rows.sort(key=lambda row: (member_rank(row["status"]), row["position"], row["order_id"]))
+    rows.sort(key=lambda row: (row["position"] <= 0, row["position"], row["order_id"].zfill(20)))
     return rows
 
 
